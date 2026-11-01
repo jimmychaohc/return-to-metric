@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_POLICY } from "./domain";
+import { DEFAULT_POLICY, weekStart } from "./domain";
+import { ROW_HEIGHT } from "./viewport";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), close: vi.fn() }));
+let resize: () => void;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onCloseRequested: mocks.close }),
@@ -13,6 +15,11 @@ async function launch(failBootstrap = false) {
   document.body.innerHTML = '<div id="app"></div>';
   Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
   mocks.close.mockReset().mockResolvedValue(() => undefined);
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(async (command: string, args?: { years: number[] }) => {
     if (command === "bootstrap") {
@@ -28,6 +35,7 @@ async function launch(failBootstrap = false) {
 afterEach(() => {
   document.body.innerHTML = "";
   Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  vi.unstubAllGlobals();
 });
 
 describe("calendar interface", () => {
@@ -37,7 +45,7 @@ describe("calendar interface", () => {
       "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
     ]);
     const rows = [...document.querySelectorAll("tbody tr")];
-    expect(rows.length).toBeGreaterThanOrEqual(52);
+    expect(rows.length).toBe(64);
     for (const row of rows) {
       expect(row.querySelectorAll(".date-cell")).toHaveLength(7);
       const containsFirst = [...row.querySelectorAll(".date-cell")].some((cell) => cell.textContent === "1");
@@ -47,10 +55,14 @@ describe("calendar interface", () => {
     }
     expect(document.querySelector('[aria-current="date"]')).not.toBeNull();
   });
-  it("supports keyboard-native button toggles, preserves focus, and cycles four clicks", async () => {
+  it("applies each selected state with single selection and preserves date focus", async () => {
     await launch();
+    expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
+    expect(document.querySelector<HTMLInputElement>('input[value="in-office"]')!.checked).toBe(true);
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
     for (const status of ["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"]) {
+      document.querySelector<HTMLInputElement>(`input[name="attendance-state"][value="${status}"]`)!.click();
+      expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
       const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
       button.focus();
       button.click();
@@ -58,6 +70,42 @@ describe("calendar interface", () => {
       expect((document.activeElement as HTMLButtonElement).dataset.date).toBe(key);
     }
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(4);
+  });
+  it("does not cycle or save again on repeated left clicks", async () => {
+    await launch();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(1);
+  });
+  it("right-click always resets and suppresses the context menu regardless of selection", async () => {
+    await launch();
+    document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.click();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-in-office")).toBe(true));
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+    expect(document.querySelector(`[data-date="${key}"]`)!.dispatchEvent(event)).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("not-in-office")).toBe(true));
+    const calls = mocks.invoke.mock.calls.filter(([command]) => command === "set_day");
+    expect(calls.at(-1)![1].status).toBe("not-in-office");
+    expect(document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.checked).toBe(true);
+  });
+  it("captures the selected state at click time while the selector changes during a pending save", async () => {
+    await launch();
+    let release!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    release();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
+    expect(document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.checked).toBe(true);
   });
   it("recalculates on policy changes and leaves equal-target cells uncolored", async () => {
     await launch();
@@ -67,13 +115,95 @@ describe("calendar interface", () => {
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_policy", { policy: { ...DEFAULT_POLICY, expectedDays: 0 } }));
     await vi.waitFor(() => expect(document.querySelectorAll(".weekly-stat.below-target")).toHaveLength(0));
   });
-  it("navigates years only after loading their history", async () => {
+  it("updates the heading on scroll, keeps a bounded window, and returns to Today", async () => {
     await launch();
-    const initial = Number(document.getElementById("year-title")!.textContent);
-    document.getElementById("next")!.click();
-    await vi.waitFor(() => expect(document.getElementById("year-title")!.textContent).toBe(String(initial + 1)));
-    document.getElementById("previous")!.click();
-    await vi.waitFor(() => expect(document.getElementById("year-title")!.textContent).toBe(String(initial)));
+    const scroll = document.getElementById("calendar-scroll")!;
+    for (let step = 0; step < 4; step++) {
+      scroll.scrollTop = 52 * ROW_HEIGHT + 9;
+      scroll.dispatchEvent(new Event("scroll"));
+      await vi.waitFor(() => expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT + 9));
+      expect(document.querySelectorAll("tbody tr")).toHaveLength(64);
+    }
+    const top = document.querySelectorAll<HTMLTableRowElement>("tbody tr")[24].dataset.week!;
+    expect(document.getElementById("year-title")!.textContent).toBe(top.slice(0, 4));
+    expect(document.querySelector("#next, #previous")).toBeNull();
+    document.getElementById("today")!.click();
+    await vi.waitFor(() => expect(document.getElementById("year-title")!.textContent).toBe(String(weekStart(new Date()).getFullYear())));
+    expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT);
+  });
+  it("keeps the latest scroll anchor when the user reverses direction during history loads", async () => {
+    await launch();
+    const scroll = document.getElementById("calendar-scroll")!;
+    let release!: (value: unknown) => void;
+    let requested: number[] = [];
+    const initial = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "load_years") {
+        requested = args.years;
+        return new Promise((resolve) => { release = resolve; });
+      }
+      return initial(command, args);
+    });
+    scroll.scrollTop = 62 * ROW_HEIGHT + 7;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    scroll.scrollTop = 2 * ROW_HEIGHT + 3;
+    const expectedWeek = document.querySelectorAll<HTMLTableRowElement>("tbody tr")[2].dataset.week;
+    scroll.dispatchEvent(new Event("scroll"));
+    mocks.invoke.mockImplementation(initial);
+    release(requested.map((year) => ({ year, months: [] })));
+    await vi.waitFor(() => expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT + 3));
+    expect(document.querySelectorAll<HTMLTableRowElement>("tbody tr")[24].dataset.week).toBe(expectedWeek);
+  });
+  it("discards stale history navigation if Today is requested during the read", async () => {
+    await launch();
+    const scroll = document.getElementById("calendar-scroll")!;
+    let release!: (value: unknown) => void;
+    let requested: number[] = [];
+    const initial = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "load_years") {
+        requested = args.years;
+        return new Promise((resolve) => { release = resolve; });
+      }
+      return initial(command, args);
+    });
+    scroll.scrollTop = 62 * ROW_HEIGHT;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    document.getElementById("today")!.click();
+    mocks.invoke.mockImplementation(initial);
+    release(requested.map((year) => ({ year, months: [] })));
+    await vi.waitFor(() => expect(scroll.getAttribute("aria-busy")).toBe("false"));
+    expect(document.getElementById("year-title")!.textContent).toBe(String(weekStart(new Date()).getFullYear()));
+    expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT);
+  });
+  it("surfaces history load failures without shifting the window and supports explicit retry", async () => {
+    await launch();
+    const scroll = document.getElementById("calendar-scroll")!;
+    const firstWeek = document.querySelector<HTMLTableRowElement>("tbody tr")!.dataset.week;
+    mocks.invoke.mockRejectedValueOnce(new Error("Invalid 2028.json; unchanged"));
+    scroll.scrollTop = 62 * ROW_HEIGHT + 5;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(document.getElementById("error")!.hidden).toBe(false));
+    expect(document.querySelector<HTMLTableRowElement>("tbody tr")!.dataset.week).toBe(firstWeek);
+    expect(document.getElementById("retry")!.hidden).toBe(false);
+    document.getElementById("retry")!.click();
+    await vi.waitFor(() => expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT + 5));
+  });
+  it("resizes the rendered range without changing the current scroll offset", async () => {
+    await launch();
+    const scroll = document.getElementById("calendar-scroll")!;
+    const originalWeek = document.querySelectorAll<HTMLTableRowElement>("tbody tr")[24].dataset.week;
+    Object.defineProperty(scroll, "clientHeight", { value: 2400, configurable: true });
+    resize();
+    await vi.waitFor(() => expect(document.querySelectorAll("tbody tr").length).toBeGreaterThan(64));
+    expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT);
+    expect(document.querySelectorAll<HTMLTableRowElement>("tbody tr")[24].dataset.week).toBe(originalWeek);
+    Object.defineProperty(scroll, "clientHeight", { value: 300, configurable: true });
+    resize();
+    await vi.waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(64));
+    expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT);
   });
   it("surfaces failed saves and does not recolor the date", async () => {
     await launch();

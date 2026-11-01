@@ -28,8 +28,8 @@ export interface YearData {
 }
 export type Attendance = Map<string, SavedStatus>;
 
-export function nextStatus(status: Status): Status {
-  return STATES[(STATES.indexOf(status) + 1) % STATES.length];
+export function isStatus(value: string): value is Status {
+  return STATES.some((status) => status === value);
 }
 export function countsAsOffice(status: Status): boolean {
   return status === "in-office" || status === "plan-in-office";

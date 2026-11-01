@@ -4,9 +4,13 @@ A local-first Tauri 2 desktop calendar for tracking office attendance. The front
 
 ## Calendar and policy
 
-The year view contains complete Sunday–Saturday weeks, including adjacent-year dates. Weekday headings stay fixed while the calendar scrolls. The left gutter labels a month only when that row contains the month's first day. Use previous/next year to plan ahead or review history; **Today** returns to the current week. Dates are local calendar dates, not UTC timestamps.
+The calendar scrolls continuously in both directions through complete Sunday–Saturday weeks. The year heading follows the **Sunday of the topmost visible week**, including weeks that cross New Year. Weekday headings stay fixed, and the left gutter labels a month only when that row contains the month's first day. **Today** returns to the current week. Dates are local calendar dates, not UTC timestamps.
 
-Activate a date with a click, Enter, or Space to cycle:
+The calendar automatically fits the desktop window; it is the sole scrolling area, and its scrollbar is hidden. Use a mouse wheel, trackpad, or focus the calendar and use arrow/Page Up/Page Down keys. Policy controls and both footers remain visible when the window resizes (minimum desktop window: 780 × 700). There is no draggable divider.
+
+Only a bounded neighborhood of weeks is rendered: at least 64 rows, or the visible row count plus 48 overscan rows on taller windows. Scrolling near either edge loads all newly needed years and shifts that window, preserving the same visible week and pixel offset. Reads that finish after direction changes or **Today** are re-planned/discarded rather than moving the viewport to an old location. Failed history loads leave the existing window intact with an explicit retry. Saved attendance remains cached across rendered-window changes; pending saves and reads use the same serialized queue. Calendar/date support remains years 1–9999 with full rolling history; reaching those bounds reports an error rather than fabricating missing history.
+
+Choose one of the four checkbox-style state options above the calendar. They are a mutually exclusive, keyboard-operable radio group, with **In office** selected initially. Left-click/tap a date, or activate its button with Enter or Space, to apply that selected state:
 
 | State | Muted color | Counts toward office attendance |
 | --- | --- | --- |
@@ -14,6 +18,8 @@ Activate a date with a click, Enter, or Space to cycle:
 | In office | Blue | Yes |
 | Plan to be in office | Orange | Yes |
 | Plan to not be in office | Red | No |
+
+Right-click a date to reset it to **Not in office**, regardless of the selected option; the date's context menu is suppressed. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
 
 For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count blue/orange days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing dates and weeks count as zero; the denominator never shrinks to the number of populated weeks.
 
@@ -38,6 +44,8 @@ npm run tauri dev
 
 ```sh
 npm test
+npx playwright install webkit
+npm run test:layout
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -46,6 +54,8 @@ npm run tauri build
 ```
 
 Run the frontend build before standalone release Rust builds so the embedded `dist/` exists. Frontend tests cover calculations, local-date boundaries, queued writes, errors, and DOM interactions. Rust tests exercise real temporary files, validation, preservation, atomic replacement, and concurrent serialized writes.
+
+WebKit layout tests use an explicitly test-only mock of Tauri IPC to check real scrolling, fractional anchoring, year transitions, keyboard scrolling, fixed headers/footers, and resizing. They do not claim browser filesystem support: production still requires the native backend, and the Rust suite verifies actual persistence.
 
 If Finder automation prevents DMG creation on macOS, `npm run tauri build -- --bundles app` still produces a usable `.app` without a disk image. The source icon is `src-tauri/icons/source.svg`; regenerate platform icons with `npm run tauri icon src-tauri/icons/source.svg -- --output src-tauri/icons`.
 
@@ -102,6 +112,6 @@ Unknown fields/statuses, duplicate months/days, invalid dates (including non-lea
 
 ## Save behavior and recovery
 
-Each click joins a serialized frontend queue; state changes become visible only after Rust acknowledges the save. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Temporary files are automatically cleaned up on a failed write. The single-instance plugin focuses the existing window rather than allowing two app processes to race writes. Do not externally edit data files while the app is running.
+Each requested date state joins a serialized frontend queue; changing the selector afterward does not alter already queued actions. State changes become visible only after Rust acknowledges the save. Reapplying an unchanged state skips the write. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Right-click resets omit the day from the saved JSON. Temporary files are automatically cleaned up on a failed write. The single-instance plugin focuses the existing window rather than allowing two app processes to race writes. Do not externally edit data files while the app is running.
 
 Permission errors, disk-full errors, and corrupted files appear in an actionable banner with their path. Failed changes remain unapplied; dismissing an error does not save or retry the failed click. Correct permissions/free space and activate the date again; for failed startup use **Retry loading**. Window close is prevented while changes are pending; wait for the saving indicator to finish before quitting or force-terminating the app. Keep backups of these plain JSON files; atomic replacement prevents partial-file saves but is not a backup or a guarantee against hardware/power failure.

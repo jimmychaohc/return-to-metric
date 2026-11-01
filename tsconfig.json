@@ -11,5 +11,5 @@
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src"]
+  "include": ["src", "tests", "playwright.config.ts", "vitest.config.ts"]
 }

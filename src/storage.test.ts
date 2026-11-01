@@ -23,7 +23,7 @@ describe("serialized native persistence bridge", () => {
     expect(backend.loadYears).toHaveBeenNthCalledWith(1, [2025, 2026, 2027]);
     expect(backend.loadYears).toHaveBeenNthCalledWith(2, [2028]);
   });
-  it("serializes rapid toggles of the same date without losing the cycle", async () => {
+  it("serializes rapidly requested states of the same date in their captured order", async () => {
     const { backend, store } = fixture();
     await store.ensureYears([2026]);
     const writes: string[] = [];
@@ -34,7 +34,8 @@ describe("serialized native persistence bridge", () => {
       writes.push(status);
       active--;
     });
-    await Promise.all(Array.from({ length: 4 }, () => store.toggle(localDate(2026, 1, 1))));
+    await Promise.all((["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"] as const)
+      .map((status) => store.setStatus(localDate(2026, 1, 1), status)));
     expect(writes).toEqual(["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"]);
     expect(store.attendance.size).toBe(0);
   });
@@ -43,27 +44,27 @@ describe("serialized native persistence bridge", () => {
     await store.ensureYears([2026]);
     let release!: () => void;
     backend.setDay = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
-    const pending = store.toggle(localDate(2026, 1, 1));
+    const pending = store.setStatus(localDate(2026, 1, 1), "in-office");
     await vi.waitFor(() => expect(backend.setDay).toHaveBeenCalledOnce());
     expect(store.attendance.size).toBe(0);
     release();
     await pending;
     backend.setDay = vi.fn(async () => { throw new Error("permission denied"); });
-    await expect(store.toggle(localDate(2026, 1, 1))).rejects.toThrow("permission denied");
+    await expect(store.setStatus(localDate(2026, 1, 1), "plan-in-office")).rejects.toThrow("permission denied");
     expect(store.attendance.get("2026-01-01")).toBe("in-office");
     backend.setDay = vi.fn(async () => undefined);
-    await store.toggle(localDate(2026, 1, 1));
+    await store.setStatus(localDate(2026, 1, 1), "plan-in-office");
     expect(store.attendance.get("2026-01-01")).toBe("plan-in-office");
   });
   it("never enables edits for failed loads and can retry a load", async () => {
     const { backend, store } = fixture();
     backend.loadYears = vi.fn(async () => { throw new Error("Malformed 2026.json"); });
     await expect(store.ensureYears([2026])).rejects.toThrow("Malformed");
-    await expect(store.toggle(localDate(2026, 1, 1))).rejects.toThrow("not loaded");
+    await expect(store.setStatus(localDate(2026, 1, 1), "in-office")).rejects.toThrow("not loaded");
     expect(backend.setDay).not.toHaveBeenCalled();
     backend.loadYears = vi.fn(async () => [{ year: 2026, months: [] }]);
     await store.ensureYears([2026]);
-    await store.toggle(localDate(2026, 1, 1));
+    await store.setStatus(localDate(2026, 1, 1), "in-office");
     expect(backend.setDay).toHaveBeenCalledOnce();
   });
   it("loads newly needed years before committing a policy and keeps old policy on either failure", async () => {
@@ -80,5 +81,37 @@ describe("serialized native persistence bridge", () => {
     backend.savePolicy = vi.fn(async () => undefined);
     await store.setPolicy(policy, [2023]);
     expect(store.policy).toEqual(policy);
+  });
+  it("keeps queued changes when scrolling their weeks out of the rendered window and back", async () => {
+    const { backend, store } = fixture();
+    await store.ensureYears([2026]);
+    let release!: () => void;
+    backend.setDay = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    const save = store.setStatus(localDate(2026, 12, 31), "in-office");
+    const navigation = store.ensureYears([2027, 2028]);
+    await vi.waitFor(() => expect(backend.setDay).toHaveBeenCalledOnce());
+    expect(backend.loadYears).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([save, navigation]);
+    await store.ensureYears([2026, 2027]);
+    expect(store.attendance.get("2026-12-31")).toBe("in-office");
+    expect(backend.loadYears).toHaveBeenCalledTimes(2);
+    backend.setDay = vi.fn(async () => undefined);
+    await store.setStatus(localDate(2026, 12, 31), "plan-in-office");
+    expect(store.attendance.get("2026-12-31")).toBe("plan-in-office");
+  });
+  it("does not write repeated states, including rapid repeated clicks and transparent defaults", async () => {
+    const { backend, store } = fixture();
+    await store.ensureYears([2026]);
+    const date = localDate(2026, 1, 1);
+    await store.setStatus(date, "not-in-office");
+    expect(backend.setDay).not.toHaveBeenCalled();
+    await Promise.all(Array.from({ length: 8 }, () => store.setStatus(date, "in-office")));
+    expect(backend.setDay).toHaveBeenCalledOnce();
+    expect(store.attendance.get("2026-01-01")).toBe("in-office");
+    await store.setStatus(date, "not-in-office");
+    await store.setStatus(date, "not-in-office");
+    expect(backend.setDay).toHaveBeenCalledTimes(2);
+    expect(store.attendance.has("2026-01-01")).toBe(false);
   });
 });
