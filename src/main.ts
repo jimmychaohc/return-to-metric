@@ -1,17 +1,24 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, calendarWeeks, dateKey, requiredYears, statPresentation } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, requiredYears, statPresentation } from "./domain";
 import type { Policy } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
+import {
+  OVERSCAN_WEEKS, ROW_HEIGHT, anchoredScrollTop, centeredWindow, planShift, viewingYear, windowWeeks,
+} from "./viewport";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const store = new CalendarStore(nativeBackend);
 const today = new Date();
-let year = today.getFullYear();
-let weeks = calendarWeeks(year);
+let calendarWindow = centeredWindow(today, 0);
+let weeks = windowWeeks(calendarWindow);
 let ready = false;
 let pending = 0;
-let navigating = false;
+let loading = false;
+let changingPolicy = false;
+let generation = 0;
+let loadFailed = false;
+let retryAction: () => void = () => void initialize();
 let closeListenerInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
@@ -36,7 +43,7 @@ app.innerHTML = `
     <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="retry" type="button">Retry loading</button><button id="dismiss" type="button" aria-label="Dismiss error">Dismiss</button></div>
     <section class="calendar-section" aria-labelledby="year-title">
       <div class="calendar-toolbar">
-        <div class="year-nav"><button id="previous" type="button" aria-label="Previous year">←</button><h2 id="year-title"></h2><button id="next" type="button" aria-label="Next year">→</button><button id="today" type="button" class="today-button">Today</button></div>
+        <div class="year-nav"><h2 id="year-title" aria-live="polite"></h2><button id="today" type="button" class="today-button">Today</button><span id="week-loading" role="status"></span></div>
         <div class="legend" aria-label="Attendance states">
           <span><i class="swatch in-office" aria-hidden="true"></i>In office</span>
           <span><i class="swatch plan-in-office" aria-hidden="true"></i>Plan in</span>
@@ -44,8 +51,8 @@ app.innerHTML = `
           <span><i class="swatch not-in-office" aria-hidden="true"></i>Not in office</span>
         </div>
       </div>
-      <p class="calendar-help">Click a date to cycle: in office → plan in → plan out → not in office. Blue and orange days count.</p>
-      <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Scrollable yearly attendance calendar">
+      <p class="calendar-help">Scroll to any week · Click a date: in office → plan in → plan out → not in office. Blue and orange days count.</p>
+      <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Infinite attendance calendar. Scroll up or down for other weeks; use arrow or Page Up and Page Down keys.">
         <table class="calendar"><caption class="sr-only">Sunday to Saturday calendar with a rolling office-days average for each week.</caption>
           <colgroup><col class="month-col"><col span="7" class="day-col"><col class="stats-col"></colgroup>
           <thead><tr><th scope="col" class="month-heading">Month</th><th scope="col">Sunday</th><th scope="col">Monday</th><th scope="col">Tuesday</th><th scope="col">Wednesday</th><th scope="col">Thursday</th><th scope="col">Friday</th><th scope="col">Saturday</th><th scope="col" class="stats-heading">Office days<span>per week</span></th></tr></thead>
@@ -63,10 +70,11 @@ function element<T extends HTMLElement>(id: string): T {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-function showError(error: unknown): void {
+function showError(error: unknown, retry?: () => void): void {
   element("error-text").textContent = errorMessage(error);
   element("error").hidden = false;
-  element("retry").hidden = ready;
+  retryAction = retry ?? (() => void initialize());
+  element("retry").hidden = !retry && ready;
   updateSaveState();
 }
 function updateSaveState(): void {
@@ -77,10 +85,10 @@ function updateSaveState(): void {
   element("save-state").parentElement!.classList.toggle("save-error", !element("error").hidden);
 }
 function updateControls(): void {
-  element<HTMLButtonElement>("previous").disabled = !ready || navigating || year <= 2;
-  element<HTMLButtonElement>("next").disabled = !ready || navigating || year >= 9998;
-  element<HTMLButtonElement>("today").disabled = !ready || navigating;
-  element<HTMLButtonElement>("apply").disabled = !ready || navigating;
+  element<HTMLButtonElement>("today").disabled = !ready || changingPolicy;
+  element<HTMLButtonElement>("apply").disabled = !ready || changingPolicy || loading;
+  element("week-loading").textContent = loading ? "Loading weeks…" : "";
+  element("calendar-scroll").setAttribute("aria-busy", String(loading));
 }
 function showPolicy(): void {
   element<HTMLInputElement>("window").value = String(store.policy.windowWeeks);
@@ -89,13 +97,15 @@ function showPolicy(): void {
   element<HTMLInputElement>("target").value = String(store.policy.expectedDays);
 }
 function renderCalendar(): void {
+  const scroll = element("calendar-scroll");
+  const scrollTop = scroll.scrollTop;
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.date : undefined;
-  element("year-title").textContent = String(year);
   const body = element("calendar-body");
   const stats = calendarStats(weeks, store.attendance, store.policy);
   const fragment = document.createDocumentFragment();
   weeks.forEach((week, index) => {
     const row = document.createElement("tr");
+    row.dataset.week = dateKey(week[0]);
     const first = week.find((date) => date.getDate() === 1);
     const gutter = document.createElement("th");
     gutter.scope = "row";
@@ -109,7 +119,7 @@ function renderCalendar(): void {
       const cell = document.createElement("td");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `date-cell ${status}${date.getFullYear() !== year ? " adjacent-year" : ""}`;
+      button.className = `date-cell ${status}`;
       button.dataset.date = key;
       button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to change status.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
@@ -140,44 +150,104 @@ function renderCalendar(): void {
     fragment.append(row);
   });
   body.replaceChildren(fragment);
-  if (focused) body.querySelector<HTMLButtonElement>(`button[data-date="${focused}"]`)?.focus({ preventScroll: true });
+  scroll.scrollTop = scrollTop;
+  if (focused) {
+    const button = body.querySelector<HTMLButtonElement>(`button[data-date="${focused}"]`);
+    (button ?? scroll).focus({ preventScroll: true });
+  }
   element("formula").textContent = `${store.policy.windowWeeks} weeks, including this row · drop ${store.policy.droppedWeeks} lowest · average remaining ${store.policy.windowWeeks - store.policy.droppedWeeks}`;
+  updateViewingYear();
 }
-async function navigate(nextYear: number, scrollToday = false): Promise<void> {
-  navigating = true;
+function updateViewingYear(): void {
+  element("year-title").textContent = String(viewingYear(calendarWindow, element("calendar-scroll").scrollTop));
+}
+function sameShift(left: ReturnType<typeof planShift>, right: ReturnType<typeof planShift>): boolean {
+  return left?.window.start.getTime() === right?.window.start.getTime() && left?.window.count === right?.window.count;
+}
+async function extendCalendar(): Promise<void> {
+  if (!ready || loading || changingPolicy || loadFailed) return;
+  const scroll = element("calendar-scroll");
+  const shift = planShift(calendarWindow, scroll.scrollTop, scroll.clientHeight);
+  if (!shift) return;
+  const request = generation;
+  loading = true;
   updateControls();
   try {
-    const nextWeeks = calendarWeeks(nextYear);
+    const nextWeeks = windowWeeks(shift.window);
     await store.ensureYears(requiredYears(nextWeeks, store.policy));
-    year = nextYear;
+    if (request !== generation) return;
+    // Users can keep scrolling during disk reads. Re-plan rather than anchor to stale coordinates.
+    const latest = planShift(calendarWindow, scroll.scrollTop, scroll.clientHeight);
+    if (!sameShift(shift, latest)) return;
+    const nextScrollTop = anchoredScrollTop(scroll.scrollTop, shift.deltaWeeks);
+    calendarWindow = shift.window;
     weeks = nextWeeks;
     renderCalendar();
-    if (scrollToday) focusToday();
-    else element("calendar-scroll").scrollTop = 0;
+    scroll.scrollTop = nextScrollTop;
+    updateViewingYear();
   } catch (error) {
-    showError(error);
+    if (request !== generation) return;
+    loadFailed = true;
+    showError(error, () => {
+      loadFailed = false;
+      element("error").hidden = true;
+      updateSaveState();
+      void extendCalendar();
+    });
   } finally {
-    navigating = false;
-    updateControls();
+    if (request === generation) {
+      loading = false;
+      updateControls();
+      if (!loadFailed) void extendCalendar();
+    }
+  }
+}
+async function returnToday(): Promise<void> {
+  const request = ++generation;
+  loading = true;
+  loadFailed = false;
+  updateControls();
+  try {
+    const nextWindow = centeredWindow(today, element("calendar-scroll").clientHeight);
+    const nextWeeks = windowWeeks(nextWindow);
+    await store.ensureYears(requiredYears(nextWeeks, store.policy));
+    if (request !== generation) return;
+    calendarWindow = nextWindow;
+    weeks = nextWeeks;
+    renderCalendar();
+    focusToday();
+  } catch (error) {
+    if (request === generation) showError(error, () => void returnToday());
+  } finally {
+    if (request === generation) {
+      loading = false;
+      updateControls();
+      void extendCalendar();
+    }
   }
 }
 function focusToday(): void {
-  const button = document.querySelector<HTMLButtonElement>('[aria-current="date"]');
-  if (button) {
-    const row = button.closest("tr")!;
-    const scroll = element("calendar-scroll");
-    scroll.scrollTop = row.offsetTop - scroll.querySelector("thead")!.getBoundingClientRect().height - 16;
-    button.focus({ preventScroll: true });
-  }
+  element("calendar-scroll").scrollTop = OVERSCAN_WEEKS * ROW_HEIGHT;
+  document.querySelector<HTMLButtonElement>('[aria-current="date"]')?.focus({ preventScroll: true });
+  updateViewingYear();
 }
-element("previous").addEventListener("click", () => void navigate(year - 1));
-element("next").addEventListener("click", () => void navigate(year + 1));
-element("today").addEventListener("click", () => void navigate(today.getFullYear(), true));
+element("calendar-scroll").addEventListener("scroll", () => {
+  if (!ready) return;
+  updateViewingYear();
+  void extendCalendar();
+}, { passive: true });
+const resizeObserver = new ResizeObserver(() => {
+  if (!ready) return;
+  updateViewingYear();
+  void extendCalendar();
+});
+resizeObserver.observe(element("calendar-scroll"));
+element("today").addEventListener("click", () => void returnToday());
 element("dismiss").addEventListener("click", () => {
   element("error").hidden = true;
   updateSaveState();
 });
-element("retry").addEventListener("click", () => void initialize());
+element("retry").addEventListener("click", () => retryAction());
 element<HTMLInputElement>("window").addEventListener("input", () => {
   element<HTMLInputElement>("dropped").max = String(Number(element<HTMLInputElement>("window").value) - 1);
 });
@@ -190,7 +260,9 @@ element<HTMLFormElement>("policy-form").addEventListener("submit", (event) => {
   };
   try {
     const years = requiredYears(weeks, policy);
-    navigating = true;
+    generation++;
+    loading = false;
+    changingPolicy = true;
     pending++;
     updateControls();
     updateSaveState();
@@ -198,10 +270,11 @@ element<HTMLFormElement>("policy-form").addEventListener("submit", (event) => {
       showPolicy();
       renderCalendar();
     }).catch(showError).finally(() => {
-      navigating = false;
+      changingPolicy = false;
       pending--;
       updateSaveState();
       updateControls();
+      void extendCalendar();
     });
   } catch (error) {
     showError(error);
@@ -209,9 +282,13 @@ element<HTMLFormElement>("policy-form").addEventListener("submit", (event) => {
 });
 async function initialize(): Promise<void> {
   ready = false;
+  generation++;
+  loading = false;
   updateControls();
   try {
     await store.initialize();
+    calendarWindow = centeredWindow(today, element("calendar-scroll").clientHeight);
+    weeks = windowWeeks(calendarWindow);
     await store.ensureYears(requiredYears(weeks, store.policy));
     if ("__TAURI_INTERNALS__" in window && !closeListenerInstalled) {
       await getCurrentWindow().onCloseRequested((event) => {
@@ -224,6 +301,7 @@ async function initialize(): Promise<void> {
     }
     showPolicy();
     element("storage-path").textContent = store.directory;
+    element("storage-path").parentElement!.title = store.directory;
     renderCalendar();
     ready = true;
     element("error").hidden = true;

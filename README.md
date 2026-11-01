@@ -4,7 +4,11 @@ A local-first Tauri 2 desktop calendar for tracking office attendance. The front
 
 ## Calendar and policy
 
-The year view contains complete Sunday–Saturday weeks, including adjacent-year dates. Weekday headings stay fixed while the calendar scrolls. The left gutter labels a month only when that row contains the month's first day. Use previous/next year to plan ahead or review history; **Today** returns to the current week. Dates are local calendar dates, not UTC timestamps.
+The calendar scrolls continuously in both directions through complete Sunday–Saturday weeks. The year heading follows the **Sunday of the topmost visible week**, including weeks that cross New Year. Weekday headings stay fixed, and the left gutter labels a month only when that row contains the month's first day. **Today** returns to the current week. Dates are local calendar dates, not UTC timestamps.
+
+The calendar automatically fits the desktop window; it is the sole scrolling area, and its scrollbar is hidden. Use a mouse wheel, trackpad, or focus the calendar and use arrow/Page Up/Page Down keys. Policy controls and both footers remain visible when the window resizes (minimum desktop window: 780 × 700). There is no draggable divider.
+
+Only a bounded neighborhood of weeks is rendered: at least 64 rows, or the visible row count plus 48 overscan rows on taller windows. Scrolling near either edge loads all newly needed years and shifts that window, preserving the same visible week and pixel offset. Reads that finish after direction changes or **Today** are re-planned/discarded rather than moving the viewport to an old location. Failed history loads leave the existing window intact with an explicit retry. Saved attendance remains cached across rendered-window changes; pending saves and reads use the same serialized queue. Calendar/date support remains years 1–9999 with full rolling history; reaching those bounds reports an error rather than fabricating missing history.
 
 Activate a date with a click, Enter, or Space to cycle:
 
@@ -38,6 +42,8 @@ npm run tauri dev
 
 ```sh
 npm test
+npx playwright install webkit
+npm run test:layout
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -46,6 +52,8 @@ npm run tauri build
 ```
 
 Run the frontend build before standalone release Rust builds so the embedded `dist/` exists. Frontend tests cover calculations, local-date boundaries, queued writes, errors, and DOM interactions. Rust tests exercise real temporary files, validation, preservation, atomic replacement, and concurrent serialized writes.
+
+WebKit layout tests use an explicitly test-only mock of Tauri IPC to check real scrolling, fractional anchoring, year transitions, keyboard scrolling, fixed headers/footers, and resizing. They do not claim browser filesystem support: production still requires the native backend, and the Rust suite verifies actual persistence.
 
 If Finder automation prevents DMG creation on macOS, `npm run tauri build -- --bundles app` still produces a usable `.app` without a disk image. The source icon is `src-tauri/icons/source.svg`; regenerate platform icons with `npm run tauri icon src-tauri/icons/source.svg -- --output src-tauri/icons`.
 

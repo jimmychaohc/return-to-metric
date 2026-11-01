@@ -81,4 +81,22 @@ describe("serialized native persistence bridge", () => {
     await store.setPolicy(policy, [2023]);
     expect(store.policy).toEqual(policy);
   });
+  it("keeps queued changes when scrolling their weeks out of the rendered window and back", async () => {
+    const { backend, store } = fixture();
+    await store.ensureYears([2026]);
+    let release!: () => void;
+    backend.setDay = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    const save = store.toggle(localDate(2026, 12, 31));
+    const navigation = store.ensureYears([2027, 2028]);
+    await vi.waitFor(() => expect(backend.setDay).toHaveBeenCalledOnce());
+    expect(backend.loadYears).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([save, navigation]);
+    await store.ensureYears([2026, 2027]);
+    expect(store.attendance.get("2026-12-31")).toBe("in-office");
+    expect(backend.loadYears).toHaveBeenCalledTimes(2);
+    backend.setDay = vi.fn(async () => undefined);
+    await store.toggle(localDate(2026, 12, 31));
+    expect(store.attendance.get("2026-12-31")).toBe("plan-in-office");
+  });
 });
