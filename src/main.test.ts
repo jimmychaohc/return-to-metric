@@ -55,10 +55,14 @@ describe("calendar interface", () => {
     }
     expect(document.querySelector('[aria-current="date"]')).not.toBeNull();
   });
-  it("supports keyboard-native button toggles, preserves focus, and cycles four clicks", async () => {
+  it("applies each selected state with single selection and preserves date focus", async () => {
     await launch();
+    expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
+    expect(document.querySelector<HTMLInputElement>('input[value="in-office"]')!.checked).toBe(true);
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
     for (const status of ["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"]) {
+      document.querySelector<HTMLInputElement>(`input[name="attendance-state"][value="${status}"]`)!.click();
+      expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
       const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
       button.focus();
       button.click();
@@ -66,6 +70,42 @@ describe("calendar interface", () => {
       expect((document.activeElement as HTMLButtonElement).dataset.date).toBe(key);
     }
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(4);
+  });
+  it("does not cycle or save again on repeated left clicks", async () => {
+    await launch();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(1);
+  });
+  it("right-click always resets and suppresses the context menu regardless of selection", async () => {
+    await launch();
+    document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.click();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-in-office")).toBe(true));
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+    expect(document.querySelector(`[data-date="${key}"]`)!.dispatchEvent(event)).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("not-in-office")).toBe(true));
+    const calls = mocks.invoke.mock.calls.filter(([command]) => command === "set_day");
+    expect(calls.at(-1)![1].status).toBe("not-in-office");
+    expect(document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.checked).toBe(true);
+  });
+  it("captures the selected state at click time while the selector changes during a pending save", async () => {
+    await launch();
+    let release!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    release();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
+    expect(document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.checked).toBe(true);
   });
   it("recalculates on policy changes and leaves equal-target cells uncolored", async () => {
     await launch();

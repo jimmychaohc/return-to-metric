@@ -10,7 +10,7 @@ The calendar automatically fits the desktop window; it is the sole scrolling are
 
 Only a bounded neighborhood of weeks is rendered: at least 64 rows, or the visible row count plus 48 overscan rows on taller windows. Scrolling near either edge loads all newly needed years and shifts that window, preserving the same visible week and pixel offset. Reads that finish after direction changes or **Today** are re-planned/discarded rather than moving the viewport to an old location. Failed history loads leave the existing window intact with an explicit retry. Saved attendance remains cached across rendered-window changes; pending saves and reads use the same serialized queue. Calendar/date support remains years 1–9999 with full rolling history; reaching those bounds reports an error rather than fabricating missing history.
 
-Activate a date with a click, Enter, or Space to cycle:
+Choose one of the four checkbox-style state options above the calendar. They are a mutually exclusive, keyboard-operable radio group, with **In office** selected initially. Left-click/tap a date, or activate its button with Enter or Space, to apply that selected state:
 
 | State | Muted color | Counts toward office attendance |
 | --- | --- | --- |
@@ -18,6 +18,8 @@ Activate a date with a click, Enter, or Space to cycle:
 | In office | Blue | Yes |
 | Plan to be in office | Orange | Yes |
 | Plan to not be in office | Red | No |
+
+Right-click a date to reset it to **Not in office**, regardless of the selected option; the date's context menu is suppressed. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
 
 For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count blue/orange days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing dates and weeks count as zero; the denominator never shrinks to the number of populated weeks.
 
@@ -110,6 +112,6 @@ Unknown fields/statuses, duplicate months/days, invalid dates (including non-lea
 
 ## Save behavior and recovery
 
-Each click joins a serialized frontend queue; state changes become visible only after Rust acknowledges the save. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Temporary files are automatically cleaned up on a failed write. The single-instance plugin focuses the existing window rather than allowing two app processes to race writes. Do not externally edit data files while the app is running.
+Each requested date state joins a serialized frontend queue; changing the selector afterward does not alter already queued actions. State changes become visible only after Rust acknowledges the save. Reapplying an unchanged state skips the write. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Right-click resets omit the day from the saved JSON. Temporary files are automatically cleaned up on a failed write. The single-instance plugin focuses the existing window rather than allowing two app processes to race writes. Do not externally edit data files while the app is running.
 
 Permission errors, disk-full errors, and corrupted files appear in an actionable banner with their path. Failed changes remain unapplied; dismissing an error does not save or retry the failed click. Correct permissions/free space and activate the date again; for failed startup use **Retry loading**. Window close is prevented while changes are pending; wait for the saving indicator to finish before quitting or force-terminating the app. Keep backups of these plain JSON files; atomic replacement prevents partial-file saves but is not a backup or a guarantee against hardware/power failure.

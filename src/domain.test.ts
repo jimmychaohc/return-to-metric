@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_POLICY, STATES, addDays, calendarStats, calendarWeeks, countsAsOffice,
-  dateKey, localDate, mergeYear, nextStatus, requiredYears, rollingAverage,
+  dateKey, isStatus, localDate, mergeYear, requiredYears, rollingAverage,
   statPresentation, validatePolicy, weeklyCount, weekStart,
 } from "./domain";
 import type { Attendance } from "./domain";
 
 describe("attendance and policy", () => {
-  it("cycles from transparent through the requested order and counts blue and orange only", () => {
-    expect(STATES.map(nextStatus)).toEqual(["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"]);
+  it("validates the four states and counts blue and orange only", () => {
+    expect(STATES.every(isStatus)).toBe(true);
+    expect(isStatus("invalid")).toBe(false);
     expect(STATES.map(countsAsOffice)).toEqual([false, true, true, false]);
     const week = calendarWeeks(2026)[0];
     const attendance: Attendance = new Map([

@@ -108,6 +108,14 @@ impl Storage {
         validate_date(year, month, day)?;
         // Re-read under the application's mutex to preserve every other date.
         let mut months = self.load_year(year)?;
+        let current = months
+            .iter()
+            .find(|record| record.month == month)
+            .and_then(|record| record.days.iter().find(|record| record.day == day))
+            .map_or(Status::NotInOffice, |record| record.status);
+        if current == status {
+            return Ok(());
+        }
         for month in 1..=12 {
             if !months.iter().any(|record| record.month == month) {
                 months.push(MonthRecord {
@@ -447,6 +455,40 @@ mod tests {
         assert_eq!(months[0].days[0].status, Status::InOffice);
         assert_eq!(months[11].days[0].day, 31);
         assert_eq!(months[11].days[0].status, Status::PlanInOffice);
+    }
+    #[test]
+    fn reapplying_states_is_idempotent_and_reset_omits_the_day() {
+        let (directory, storage) = fixture();
+        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
+        assert!(!directory.path().join("2026.json").exists());
+        for status in [
+            Status::InOffice,
+            Status::PlanInOffice,
+            Status::PlanNotInOffice,
+        ] {
+            storage.set_day(2026, 1, 1, status).unwrap();
+            let first = fs::read(directory.path().join("2026.json")).unwrap();
+            storage.set_day(2026, 1, 1, status).unwrap();
+            assert_eq!(fs::read(directory.path().join("2026.json")).unwrap(), first);
+            assert_eq!(storage.load_year(2026).unwrap()[0].days[0].status, status);
+        }
+        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
+        assert!(storage.load_year(2026).unwrap()[0].days.is_empty());
+        assert!(!fs::read_to_string(directory.path().join("2026.json"))
+            .unwrap()
+            .contains("\"status\""));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn same_state_skips_writing_even_in_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let (directory, storage) = fixture();
+        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = storage.set_day(2026, 1, 1, Status::InOffice);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
     #[test]
     fn serialized_rapid_writes_do_not_lose_days() {

@@ -50,8 +50,11 @@ input { width: 58px; background: transparent; border: 0; color: #3d473e; padding
 .year-nav button:hover { background: #eeefe8; }
 .year-nav .today-button { font-size: 11px; margin-left: 4px; }
 #week-loading { font-size: 11px; color: #65725e; }
-.legend { display: flex; gap: 16px; flex-wrap: wrap; color: #65725e; font-size: 11px; }
-.legend span { display: flex; align-items: center; gap: 6px; }
+.state-selector { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.state-selector label { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 11px; color: #65725e; font-weight: 400; cursor: pointer; padding: 5px 0; }
+.state-selector input { appearance: none; -webkit-appearance: none; margin: 0; padding: 0; width: 14px; height: 14px; border: 1px solid #9eac95; border-radius: 3px; position: relative; cursor: pointer; flex-shrink: 0; }
+.state-selector input:checked { border-color: #476c59; }
+.state-selector input:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 7px; border: solid #354d3e; border-width: 0 2px 2px 0; transform: rotate(40deg); }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; flex-shrink: 0; }
 .in-office { background: var(--blue); }
 .plan-in-office { background: var(--orange); }
@@ -109,7 +112,7 @@ td.weekly-stat.below-target { background: #f0ddda; color: #874c47; }
   main { padding: 20px 12px; }
   .app-header { align-items: flex-start; flex-direction: column; gap: 12px; }
   h1 { font-size: 27px; }
-  .legend { gap: 10px; }
+  .state-selector { gap: 10px; }
   .calendar-footer, .storage-footer { flex-direction: column; }
   .error-banner { flex-wrap: wrap; }
   .error-banner span { flex-basis: 100%; }

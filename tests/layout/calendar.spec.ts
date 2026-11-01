@@ -146,3 +146,43 @@ test("resizing preserves the visible date and errors cannot push the footer outs
   const bottom = await page.locator(".storage-footer").evaluate((footer) => footer.getBoundingClientRect().bottom);
   expect(bottom).toBeLessThanOrEqual(672);
 });
+
+test("selects one checkbox-style option, applies all states, and resets with right mouse button", async ({ page }) => {
+  await openCalendar(page);
+  await expect(page.getByRole("radio", { name: "In office", exact: true })).toBeChecked();
+  const date = page.locator('[aria-current="date"]');
+  for (const [label, status] of [
+    ["In office", "in-office"], ["Plan in", "plan-in-office"],
+    ["Plan out", "plan-not-in-office"], ["Not in office", "not-in-office"],
+  ]) {
+    await page.getByRole("radio", { name: label, exact: true }).check();
+    await expect(page.locator('input[name="attendance-state"]:checked')).toHaveCount(1);
+    await date.click();
+    await expect(date).toHaveClass(new RegExp(`(?:^|\\s)${status}(?:\\s|$)`));
+    await date.click();
+    await expect(date).toHaveClass(new RegExp(`(?:^|\\s)${status}(?:\\s|$)`));
+  }
+  await page.getByRole("radio", { name: "Plan in", exact: true }).check();
+  await date.click();
+  await expect(date).toHaveClass(/\bplan-in-office\b/);
+  await date.click({ button: "right" });
+  await expect(date).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+  await expect(page.getByRole("radio", { name: "Plan in", exact: true })).toBeChecked();
+});
+
+test("changes the radio group and applies/reset states with native keyboard activation", async ({ page }) => {
+  await openCalendar(page);
+  await page.getByRole("radio", { name: "In office", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio", { name: "Plan in", exact: true })).toBeChecked();
+  const date = page.locator('[aria-current="date"]');
+  await date.focus();
+  await page.keyboard.press("Enter");
+  await expect(date).toHaveClass(/\bplan-in-office\b/);
+  await page.getByRole("radio", { name: "Not in office", exact: true }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("radio", { name: "Not in office", exact: true })).toBeChecked();
+  await date.focus();
+  await page.keyboard.press("Space");
+  await expect(date).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+});

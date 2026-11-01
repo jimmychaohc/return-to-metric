@@ -1,7 +1,7 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, dateKey, requiredYears, statPresentation } from "./domain";
-import type { Policy } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, isStatus, requiredYears, statPresentation } from "./domain";
+import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
 import {
   OVERSCAN_WEEKS, ROW_HEIGHT, anchoredScrollTop, centeredWindow, planShift, viewingYear, windowWeeks,
@@ -19,6 +19,7 @@ let changingPolicy = false;
 let generation = 0;
 let loadFailed = false;
 let retryAction: () => void = () => void initialize();
+let selectedStatus: Status = "in-office";
 let closeListenerInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
@@ -44,14 +45,15 @@ app.innerHTML = `
     <section class="calendar-section" aria-labelledby="year-title">
       <div class="calendar-toolbar">
         <div class="year-nav"><h2 id="year-title" aria-live="polite"></h2><button id="today" type="button" class="today-button">Today</button><span id="week-loading" role="status"></span></div>
-        <div class="legend" aria-label="Attendance states">
-          <span><i class="swatch in-office" aria-hidden="true"></i>In office</span>
-          <span><i class="swatch plan-in-office" aria-hidden="true"></i>Plan in</span>
-          <span><i class="swatch plan-not-in-office" aria-hidden="true"></i>Plan out</span>
-          <span><i class="swatch not-in-office" aria-hidden="true"></i>Not in office</span>
-        </div>
+        <fieldset class="state-selector" id="state-selector">
+          <legend class="sr-only">Attendance state to apply</legend>
+          <label><input type="radio" name="attendance-state" value="in-office" class="in-office" checked><span>In office</span></label>
+          <label><input type="radio" name="attendance-state" value="plan-in-office" class="plan-in-office"><span>Plan in</span></label>
+          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan out</span></label>
+          <label><input type="radio" name="attendance-state" value="not-in-office" class="not-in-office"><span>Not in office</span></label>
+        </fieldset>
       </div>
-      <p class="calendar-help">Scroll to any week · Click a date: in office → plan in → plan out → not in office. Blue and orange days count.</p>
+      <p class="calendar-help">Choose a state above · Left-click a date to apply · Right-click to reset · Scroll to any week. Blue and orange days count.</p>
       <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Infinite attendance calendar. Scroll up or down for other weeks; use arrow or Page Up and Page Down keys.">
         <table class="calendar"><caption class="sr-only">Sunday to Saturday calendar with a rolling office-days average for each week.</caption>
           <colgroup><col class="month-col"><col span="7" class="day-col"><col class="stats-col"></colgroup>
@@ -96,6 +98,14 @@ function showPolicy(): void {
   element<HTMLInputElement>("dropped").max = String(store.policy.windowWeeks - 1);
   element<HTMLInputElement>("target").value = String(store.policy.expectedDays);
 }
+function saveDate(date: Date, status: Status): void {
+  pending++;
+  updateSaveState();
+  void store.setStatus(date, status).then(renderCalendar).catch((error: unknown) => showError(error)).finally(() => {
+    pending--;
+    updateSaveState();
+  });
+}
 function renderCalendar(): void {
   const scroll = element("calendar-scroll");
   const scrollTop = scroll.scrollTop;
@@ -121,20 +131,17 @@ function renderCalendar(): void {
       button.type = "button";
       button.className = `date-cell ${status}`;
       button.dataset.date = key;
-      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to change status.`);
+      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to apply ${STATUS_LABELS[selectedStatus]}; right-click to reset to Not in office.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
       button.textContent = String(date.getDate());
       if (key === dateKey(today)) {
         button.classList.add("current-day");
         button.setAttribute("aria-current", "date");
       }
-      button.addEventListener("click", () => {
-        pending++;
-        updateSaveState();
-        void store.toggle(date).then(renderCalendar).catch(showError).finally(() => {
-          pending--;
-          updateSaveState();
-        });
+      button.addEventListener("click", () => saveDate(date, selectedStatus));
+      button.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        saveDate(date, "not-in-office");
       });
       cell.append(button);
       row.append(cell);
@@ -243,6 +250,16 @@ const resizeObserver = new ResizeObserver(() => {
 });
 resizeObserver.observe(element("calendar-scroll"));
 element("today").addEventListener("click", () => void returnToday());
+element("state-selector").addEventListener("change", (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.checked) return;
+  if (!isStatus(input.value)) {
+    showError("The selected attendance state is invalid. Reload the application.");
+    return;
+  }
+  selectedStatus = input.value;
+  if (ready) renderCalendar();
+});
 element("dismiss").addEventListener("click", () => {
   element("error").hidden = true;
   updateSaveState();
