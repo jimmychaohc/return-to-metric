@@ -41,7 +41,7 @@ afterEach(() => {
 describe("calendar interface", () => {
   it("renders complete weeks, sticky weekday headings, month labels, and target warnings", async () => {
     await launch();
-    expect([...document.querySelectorAll("thead th")].slice(1, 8).map((th) => th.textContent)).toEqual([
+    expect([...document.querySelectorAll("thead th")].slice(1, 8).map((th) => th.getAttribute("aria-label"))).toEqual([
       "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
     ]);
     const rows = [...document.querySelectorAll("tbody tr")];
@@ -50,8 +50,10 @@ describe("calendar interface", () => {
       expect(row.querySelectorAll(".date-cell")).toHaveLength(7);
       const containsFirst = [...row.querySelectorAll(".date-cell")].some((cell) => cell.textContent === "1");
       expect(Boolean(row.querySelector(".month-gutter")!.textContent)).toBe(containsFirst);
-      expect(row.querySelector(".weekly-stat")!.textContent).toBe("0.0");
-      expect(row.querySelector(".weekly-stat")!.classList.contains("below-target")).toBe(true);
+      expect(row.querySelector(".weekly-stat")!.textContent).toBe("5.0");
+      expect(row.querySelector(".weekly-stat")!.classList.contains("below-target")).toBe(false);
+      expect([...row.querySelectorAll(".date-cell")].map((cell) => cell.classList.contains("in-office")))
+        .toEqual([false, true, true, true, true, true, false]);
     }
     expect(document.querySelector('[aria-current="date"]')).not.toBeNull();
   });
@@ -60,7 +62,8 @@ describe("calendar interface", () => {
     expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
     expect(document.querySelector<HTMLInputElement>('input[value="in-office"]')!.checked).toBe(true);
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
-    for (const status of ["in-office", "plan-in-office", "plan-not-in-office", "not-in-office"]) {
+    expect(document.querySelectorAll('input[name="attendance-state"]')).toHaveLength(3);
+    for (const status of ["in-office", "plan-not-in-office", "not-in-office"]) {
       document.querySelector<HTMLInputElement>(`input[name="attendance-state"][value="${status}"]`)!.click();
       expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
       const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
@@ -69,7 +72,7 @@ describe("calendar interface", () => {
       await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains(status)).toBe(true));
       expect((document.activeElement as HTMLButtonElement).dataset.date).toBe(key);
     }
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(4);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(3);
   });
   it("does not cycle or save again on repeated left clicks", async () => {
     await launch();
@@ -83,17 +86,65 @@ describe("calendar interface", () => {
   });
   it("right-click always resets and suppresses the context menu regardless of selection", async () => {
     await launch();
-    document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.click();
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
     document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
-    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-in-office")).toBe(true));
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
     const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
     expect(document.querySelector(`[data-date="${key}"]`)!.dispatchEvent(event)).toBe(false);
     expect(event.defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("not-in-office")).toBe(true));
     const calls = mocks.invoke.mock.calls.filter(([command]) => command === "set_day");
     expect(calls.at(-1)![1].status).toBe("not-in-office");
-    expect(document.querySelector<HTMLInputElement>('input[value="plan-in-office"]')!.checked).toBe(true);
+    expect(document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.checked).toBe(true);
+  });
+  it("right-click on a weekday restores white office default rather than red", async () => {
+    await launch();
+    const button = document.querySelectorAll<HTMLButtonElement>(".date-cell")[1];
+    const key = button.dataset.date!;
+    document.querySelector<HTMLInputElement>('input[value="not-in-office"]')!.click();
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("not-in-office")).toBe(true));
+    document.querySelector(`[data-date="${key}"]`)!.dispatchEvent(new MouseEvent("contextmenu", { cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day").at(-1)![1].status).toBe("in-office");
+  });
+  it("restores weekday and weekend defaults by ordinary activation without changing the three-state selector", async () => {
+    await launch();
+    const buttons = document.querySelectorAll<HTMLButtonElement>(".date-cell");
+    const weekend = buttons[0].dataset.date!;
+    const weekday = buttons[1].dataset.date!;
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    for (const key of [weekend, weekday]) {
+      document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+      await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
+    }
+    document.getElementById("restore-defaults")!.click();
+    expect(document.getElementById("restore-defaults")!.getAttribute("aria-pressed")).toBe("true");
+    for (const [key, state] of [[weekend, "not-in-office"], [weekday, "in-office"]]) {
+      expect(document.querySelector(`[data-date="${key}"]`)!.getAttribute("aria-label")).toContain("Activate to restore default");
+      document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+      await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains(state)).toBe(true));
+    }
+    // Selecting even the already-checked state must exit reset mode.
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    expect(document.getElementById("restore-defaults")!.getAttribute("aria-pressed")).toBe("false");
+    document.querySelector<HTMLButtonElement>(`[data-date="${weekday}"]`)!.click();
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${weekday}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
+    expect(document.querySelectorAll('input[name="attendance-state"]:checked')).toHaveLength(1);
+  });
+  it("exposes policy controls through an accessible mobile disclosure and keeps its summary up to date", async () => {
+    await launch();
+    const button = document.getElementById("policy-toggle")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".policy-panel")!.classList.contains("policy-expanded")).toBe(true);
+    (document.getElementById("target") as HTMLInputElement).value = "4";
+    document.getElementById("policy-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(button.textContent).toContain("target 4"));
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
   });
   it("captures the selected state at click time while the selector changes during a pending save", async () => {
     await launch();

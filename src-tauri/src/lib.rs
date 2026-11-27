@@ -51,16 +51,22 @@ fn save_policy(policy: Policy, state: State<'_, AppStorage>) -> Result<(), Strin
     with_storage(state, |storage| storage.save_policy(&policy))
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                if let Err(error) = window.set_focus() {
-                    eprintln!("Could not focus the existing calendar window: {error}");
-                }
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            if let Err(error) = window.set_focus() {
+                eprintln!("Could not focus the existing calendar window: {error}");
             }
-        }))
+        }
+    }));
+    builder
         .setup(|app| {
+            #[cfg(target_os = "ios")]
+            let directory = app.path().app_data_dir()?.join("attendance-data");
+            #[cfg(not(target_os = "ios"))]
             let directory = storage::application_directory().map_err(std::io::Error::other)?;
             app.manage(AppStorage(Mutex::new(Storage::new(directory))));
             Ok(())

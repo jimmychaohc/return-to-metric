@@ -28,7 +28,9 @@ async function openCalendar(page: Page) {
           }
           if (command === "set_day") {
             const key = `${args.year}-${args.month}-${args.day}`;
-            if (args.status === "not-in-office") days.delete(key);
+            const date = new Date(Number(args.year), Number(args.month) - 1, Number(args.day), 12);
+            const defaultState = [0, 6].includes(date.getDay()) ? "not-in-office" : "in-office";
+            if (args.status === defaultState) days.delete(key);
             else days.set(key, String(args.status));
           }
           return 1;
@@ -107,12 +109,13 @@ test("uses the Sunday year across New Year and preserves edited dates after offl
   await openCalendar(page);
   const target = page.locator('[aria-current="date"]');
   const key = await target.getAttribute("data-date");
+  await page.getByRole("radio", { name: "Plan not in office", exact: true }).check();
   await target.click();
-  await expect(target).toHaveClass(/in-office/);
+  await expect(target).toHaveClass(/plan-not-in-office/);
   for (let step = 0; step < 6; step++) await waitForAnchor(page, 52, 0);
   await expect(page.locator(`[data-date="${key}"]`)).toHaveCount(0);
   await page.locator("#today").click();
-  await expect(page.locator(`[data-date="${key}"]`)).toHaveClass(/in-office/);
+  await expect(page.locator(`[data-date="${key}"]`)).toHaveClass(/plan-not-in-office/);
   const currentYear = new Date().getFullYear();
   const priorSunday = new Date(currentYear, 0, 1, 12);
   priorSunday.setDate(priorSunday.getDate() - priorSunday.getDay());
@@ -152,8 +155,7 @@ test("selects one checkbox-style option, applies all states, and resets with rig
   await expect(page.getByRole("radio", { name: "In office", exact: true })).toBeChecked();
   const date = page.locator('[aria-current="date"]');
   for (const [label, status] of [
-    ["In office", "in-office"], ["Plan in", "plan-in-office"],
-    ["Plan out", "plan-not-in-office"], ["Not in office", "not-in-office"],
+    ["In office", "in-office"], ["Plan not in office", "plan-not-in-office"], ["Not in office", "not-in-office"],
   ]) {
     await page.getByRole("radio", { name: label, exact: true }).check();
     await expect(page.locator('input[name="attendance-state"]:checked')).toHaveCount(1);
@@ -162,27 +164,112 @@ test("selects one checkbox-style option, applies all states, and resets with rig
     await date.click();
     await expect(date).toHaveClass(new RegExp(`(?:^|\\s)${status}(?:\\s|$)`));
   }
-  await page.getByRole("radio", { name: "Plan in", exact: true }).check();
+  await page.getByRole("radio", { name: "Plan not in office", exact: true }).check();
   await date.click();
-  await expect(date).toHaveClass(/\bplan-in-office\b/);
+  await expect(date).toHaveClass(/\bplan-not-in-office\b/);
   await date.click({ button: "right" });
-  await expect(date).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
-  await expect(page.getByRole("radio", { name: "Plan in", exact: true })).toBeChecked();
+  const weekend = [0, 6].includes(new Date().getDay());
+  await expect(date).toHaveClass(new RegExp(`(?:^|\\s)${weekend ? "not-in-office" : "in-office"}(?:\\s|$)`));
+  await expect(page.getByRole("radio", { name: "Plan not in office", exact: true })).toBeChecked();
 });
 
 test("changes the radio group and applies/reset states with native keyboard activation", async ({ page }) => {
   await openCalendar(page);
   await page.getByRole("radio", { name: "In office", exact: true }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("radio", { name: "Plan in", exact: true })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Plan not in office", exact: true })).toBeChecked();
   const date = page.locator('[aria-current="date"]');
   await date.focus();
   await page.keyboard.press("Enter");
-  await expect(date).toHaveClass(/\bplan-in-office\b/);
+  await expect(date).toHaveClass(/\bplan-not-in-office\b/);
   await page.getByRole("radio", { name: "Not in office", exact: true }).focus();
   await page.keyboard.press("Space");
   await expect(page.getByRole("radio", { name: "Not in office", exact: true })).toBeChecked();
   await date.focus();
   await page.keyboard.press("Space");
   await expect(date).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+});
+
+test("displays white weekdays and red weekends with five-day default stats, and counts white weekend overrides", async ({ page }, testInfo) => {
+  await openCalendar(page);
+  const topRow = page.locator("#calendar-body tr").nth(24);
+  await expect(topRow.locator(".weekly-stat")).toHaveText("5.0");
+  await expect(topRow.locator(".weekly-stat")).not.toHaveClass(/below-target/);
+  const cells = topRow.locator(".date-cell");
+  const weekend = cells.nth(0);
+  const weekday = cells.nth(1);
+  await expect(weekend).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+  await expect(weekday).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+  expect(await weekday.evaluate((button) => getComputedStyle(button).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  expect(await weekend.evaluate((button) => getComputedStyle(button).backgroundColor)).toBe("rgb(233, 200, 197)");
+  await weekend.click();
+  await expect(topRow.locator(".weekly-stat")).toHaveText("5.1");
+  await expect(weekend).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+  await weekend.click({ button: "right" });
+  await expect(topRow.locator(".weekly-stat")).toHaveText("5.0");
+  await page.getByRole("radio", { name: "Plan not in office", exact: true }).check();
+  await weekday.click();
+  await expect(weekday).toHaveClass(/(?:^|\s)plan-not-in-office(?:\s|$)/);
+  expect(await weekday.evaluate((button) => getComputedStyle(button).backgroundColor)).toBe("rgb(238, 212, 178)");
+  await page.screenshot({ path: testInfo.outputPath("three-state-calendar-WebKit.png") });
+  await weekday.click({ button: "right" });
+  await expect(weekday).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+});
+
+test.describe("touch-sized calendar", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
+
+  test("fits narrow portrait and landscape screens with accessible policy disclosure and no horizontal or outer scroll", async ({ page }, testInfo) => {
+    await openCalendar(page);
+    const initialWeek = await page.locator("#calendar-body tr").nth(24).getAttribute("data-week");
+    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 667 }, { width: 393, height: 852 }, { width: 852, height: 393 }]) {
+      await page.setViewportSize(size);
+      await expect(page.locator("#policy-form")).toBeHidden();
+      await expect(page.locator(".weekday-short").first()).toBeVisible();
+      for (const expanded of [false, true]) {
+        if (expanded) await page.locator("#policy-toggle").tap();
+        await expect(page.locator("#policy-toggle")).toHaveAttribute("aria-expanded", String(expanded));
+        const metrics = await page.evaluate(() => {
+          const scroll = document.getElementById("calendar-scroll")!;
+          return {
+            outerHeight: document.documentElement.scrollHeight, height: innerHeight,
+            outerWidth: document.documentElement.scrollWidth, width: innerWidth,
+            footer: document.querySelector(".storage-footer")!.getBoundingClientRect().bottom,
+            calendar: scroll.clientHeight, calendarWidth: scroll.clientWidth, contentWidth: scroll.scrollWidth,
+          };
+        });
+        expect(metrics.outerHeight).toBeLessThanOrEqual(metrics.height);
+        expect(metrics.outerWidth).toBeLessThanOrEqual(metrics.width);
+        expect(metrics.footer).toBeLessThanOrEqual(metrics.height);
+        expect(metrics.calendar).toBeGreaterThanOrEqual(90);
+        expect(metrics.contentWidth).toBeLessThanOrEqual(metrics.calendarWidth);
+        if (expanded) await page.locator("#policy-toggle").tap();
+      }
+      await expect(page.locator("#calendar-body tr").nth(24)).toHaveAttribute("data-week", initialWeek!);
+    }
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.screenshot({ path: testInfo.outputPath("iOS-size-WebKit.png") });
+  });
+
+  test("uses taps to apply absences and restore date defaults, including when reselecting an already checked state", async ({ page }) => {
+    await openCalendar(page);
+    const cells = page.locator("#calendar-body tr").nth(24).locator(".date-cell");
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    await cells.nth(0).tap();
+    await cells.nth(1).tap();
+    await expect(cells.nth(0)).toHaveClass(/plan-not-in-office/);
+    await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
+    await page.getByRole("button", { name: "Restore defaults", exact: true }).tap();
+    await expect(page.locator("#restore-defaults")).toHaveAttribute("aria-pressed", "true");
+    await cells.nth(0).tap();
+    await cells.nth(1).tap();
+    await expect(cells.nth(0)).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+    await expect(cells.nth(1)).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    await expect(page.locator("#restore-defaults")).toHaveAttribute("aria-pressed", "false");
+    await cells.nth(1).tap();
+    await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
+    await waitForAnchor(page, 52);
+    await expect(page.locator("#calendar-body tr")).toHaveCount(64);
+  });
 });

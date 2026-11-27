@@ -1,22 +1,46 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_POLICY, STATES, addDays, calendarStats, calendarWeeks, countsAsOffice,
-  dateKey, isStatus, localDate, mergeYear, requiredYears, rollingAverage,
-  statPresentation, validatePolicy, weeklyCount, weekStart,
+  dateKey, defaultStatus, isStatus, localDate, mergeYear, requiredYears, rollingAverage,
+  statPresentation, statusForDate, validatePolicy, weeklyCount, weekStart,
 } from "./domain";
 import type { Attendance } from "./domain";
 
 describe("attendance and policy", () => {
-  it("validates the four states and counts blue and orange only", () => {
+  it("validates the three states and counts white office days only", () => {
+    expect(STATES).toEqual(["in-office", "plan-not-in-office", "not-in-office"]);
     expect(STATES.every(isStatus)).toBe(true);
     expect(isStatus("invalid")).toBe(false);
-    expect(STATES.map(countsAsOffice)).toEqual([false, true, true, false]);
+    expect(isStatus("plan-in-office")).toBe(false);
+    expect(STATES.map(countsAsOffice)).toEqual([true, false, false]);
     const week = calendarWeeks(2026)[0];
     const attendance: Attendance = new Map([
-      [dateKey(week[0]), "in-office"], [dateKey(week[1]), "plan-in-office"],
+      [dateKey(week[0]), "in-office"], [dateKey(week[1]), "not-in-office"],
       [dateKey(week[2]), "plan-not-in-office"],
     ]);
-    expect(weeklyCount(week, attendance)).toBe(2);
+    expect(weeklyCount(week, attendance)).toBe(4);
+  });
+  it("defaults all historical and future weekdays to office and weekends to absent", () => {
+    for (const year of [1900, 2024, 2026, 2040]) {
+      const week = calendarWeeks(year)[10];
+      expect(week.map(defaultStatus)).toEqual([
+        "not-in-office", "in-office", "in-office", "in-office", "in-office", "in-office", "not-in-office",
+      ]);
+      expect(weeklyCount(week, new Map())).toBe(5);
+      expect(calendarStats([week], new Map(), DEFAULT_POLICY)).toEqual([5]);
+    }
+  });
+  it("evaluates red/orange weekday exceptions and white/orange weekend overrides", () => {
+    const week = calendarWeeks(2026)[0];
+    const attendance: Attendance = new Map([
+      [dateKey(week[0]), "in-office"], [dateKey(week[1]), "not-in-office"],
+      [dateKey(week[2]), "plan-not-in-office"], [dateKey(week[6]), "plan-not-in-office"],
+    ]);
+    expect(statusForDate(week[0], attendance)).toBe("in-office");
+    expect(weeklyCount(week, attendance)).toBe(4);
+    attendance.delete(dateKey(week[1]));
+    attendance.delete(dateKey(week[0]));
+    expect(weeklyCount(week, attendance)).toBe(4);
   });
   it("defaults to 12 total weeks, drops 4, and retains an editable starting target", () => {
     expect(DEFAULT_POLICY).toEqual({ windowWeeks: 12, droppedWeeks: 4, expectedDays: 3 });
@@ -69,7 +93,10 @@ describe("local calendar boundaries", () => {
     const week = calendarWeeks(2026)[0];
     const attendance: Attendance = new Map();
     for (let offset = 0; offset < 12; offset++) {
-      attendance.set(dateKey(addDays(week[0], -offset * 7)), "plan-in-office");
+      for (let day = 1; day <= 5; day++) {
+        attendance.set(dateKey(addDays(week[0], -offset * 7 + day)), "not-in-office");
+      }
+      attendance.set(dateKey(addDays(week[0], -offset * 7)), "in-office");
     }
     const baseline = calendarStats([week], attendance, DEFAULT_POLICY)[0];
     expect(baseline).toBe(1);
@@ -81,6 +108,19 @@ describe("local calendar boundaries", () => {
     attendance.set(dateKey(addDays(week[0], 1)), "in-office");
     expect(calendarStats([week], attendance, DEFAULT_POLICY)[0]).toBe(9 / 8);
   });
+  it("counts defaults and explicit exceptions across loaded and missing crossing years", () => {
+    const week = calendarWeeks(2026)[0];
+    const attendance: Attendance = new Map();
+    mergeYear(attendance, { year: 2025, months: [{ month: 12, days: [
+      { day: 28, status: "in-office" }, { day: 29, status: "not-in-office" },
+    ] }] });
+    mergeYear(attendance, { year: 2026, months: [{ month: 1, days: [
+      { day: 1, status: "plan-not-in-office" },
+    ] }] });
+    expect(weeklyCount(week, attendance)).toBe(4);
+    expect(calendarStats([week], attendance, { windowWeeks: 2, droppedWeeks: 0, expectedDays: 3 })).toEqual([4.5]);
+    expect(calendarStats([week], attendance, DEFAULT_POLICY)).toEqual([5]);
+  });
   it("uses local calendar arithmetic through leap days, DST, and small years", () => {
     expect(dateKey(addDays(localDate(2024, 2, 28), 1))).toBe("2024-02-29");
     expect(dateKey(addDays(localDate(2026, 3, 7), 2))).toBe("2026-03-09");
@@ -90,7 +130,7 @@ describe("local calendar boundaries", () => {
   });
   it("replaces a loaded year while preserving other years", () => {
     const attendance: Attendance = new Map([["2025-12-31", "in-office"], ["2026-01-01", "in-office"]]);
-    mergeYear(attendance, { year: 2026, months: [{ month: 2, days: [{ day: 3, status: "plan-in-office" }] }] });
-    expect([...attendance]).toEqual([["2025-12-31", "in-office"], ["2026-02-03", "plan-in-office"]]);
+    mergeYear(attendance, { year: 2026, months: [{ month: 2, days: [{ day: 3, status: "not-in-office" }] }] });
+    expect([...attendance]).toEqual([["2025-12-31", "in-office"], ["2026-02-03", "not-in-office"]]);
   });
 });

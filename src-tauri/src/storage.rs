@@ -14,8 +14,28 @@ use tempfile::NamedTempFile;
 pub enum Status {
     NotInOffice,
     InOffice,
+    PlanNotInOffice,
+}
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(clippy::enum_variant_names)]
+enum LegacyStatus {
+    NotInOffice,
+    InOffice,
     PlanInOffice,
     PlanNotInOffice,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyDay {
+    day: u8,
+    status: LegacyStatus,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyMonth {
+    month: u8,
+    days: Vec<LegacyDay>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +48,17 @@ pub struct DayRecord {
 pub struct MonthRecord {
     pub month: u8,
     pub days: Vec<DayRecord>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct YearFile {
+    version: u8,
+    months: Vec<MonthRecord>,
+}
+impl YearFile {
+    fn new(months: Vec<MonthRecord>) -> Self {
+        Self { version: 2, months }
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct YearData {
@@ -97,11 +128,36 @@ impl Storage {
     }
     pub fn load_year(&self, year: i32) -> Result<Vec<MonthRecord>, String> {
         let path = self.year_path(year)?;
-        let months: Vec<MonthRecord> = read_json(&path)?.unwrap_or_else(empty_year);
-        validate_year(year, &months).map_err(|error| {
-            format!("Invalid attendance file {}: {error} The file has not been changed. Repair it or move it aside, then retry.", path.display())
-        })?;
-        Ok(months)
+        let source = match fs::read(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(empty_year()),
+            Err(error) => return Err(file_error("read", &path, error)),
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&source).map_err(|error| invalid_file(&path, error))?;
+        if parsed.is_array() {
+            let legacy: Vec<LegacyMonth> =
+                serde_json::from_value(parsed).map_err(|error| invalid_file(&path, error))?;
+            let months =
+                migrate_legacy(year, legacy).map_err(|error| invalid_file(&path, error))?;
+            preserve_legacy(
+                &self.directory.join(format!("{year}.legacy-v1.json")),
+                &source,
+            )?;
+            atomic_json(&path, &YearFile::new(months.clone()))?;
+            Ok(months)
+        } else {
+            let data: YearFile =
+                serde_json::from_value(parsed).map_err(|error| invalid_file(&path, error))?;
+            if data.version != 2 {
+                return Err(invalid_file(
+                    &path,
+                    format!("Unsupported attendance version {}.", data.version),
+                ));
+            }
+            validate_year(year, &data.months).map_err(|error| invalid_file(&path, error))?;
+            Ok(data.months)
+        }
     }
     pub fn set_day(&self, year: i32, month: u8, day: u8, status: Status) -> Result<(), String> {
         let path = self.year_path(year)?;
@@ -112,7 +168,7 @@ impl Storage {
             .iter()
             .find(|record| record.month == month)
             .and_then(|record| record.days.iter().find(|record| record.day == day))
-            .map_or(Status::NotInOffice, |record| record.status);
+            .map_or(default_status(year, month, day), |record| record.status);
         if current == status {
             return Ok(());
         }
@@ -129,12 +185,12 @@ impl Storage {
             .find(|record| record.month == month)
             .unwrap();
         record.days.retain(|record| record.day != day);
-        if status != Status::NotInOffice {
+        if status != default_status(year, month, day) {
             record.days.push(DayRecord { day, status });
         }
         record.days.sort_by_key(|record| record.day);
         months.sort_by_key(|record| record.month);
-        atomic_json(&path, &months)
+        atomic_json(&path, &YearFile::new(months))
     }
     fn load_policy(&self) -> Result<Policy, String> {
         let path = self.directory.join("settings.json");
@@ -188,14 +244,105 @@ fn validate_year(year: i32, months: &[MonthRecord]) -> Result<(), String> {
         let mut seen_days = HashSet::new();
         for day in &month.days {
             validate_date(year, month.month, day.day)?;
-            if !seen_days.insert(day.day) || day.status == Status::NotInOffice {
+            if !seen_days.insert(day.day) {
                 return Err(format!(
-                    "Month {} has a duplicate day or a transparent entry; omit not-in-office days.",
-                    month.month
+                    "Duplicate day {} in month {}.",
+                    day.day, month.month
+                ));
+            }
+            if day.status == default_status(year, month.month, day.day) {
+                return Err(format!(
+                    "Day {} in month {} repeats its date default; omit default entries.",
+                    day.day, month.month
                 ));
             }
         }
     }
+    Ok(())
+}
+fn default_status(year: i32, month: u8, day: u8) -> Status {
+    let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = year - i32::from(month < 3);
+    let weekday =
+        (y + y / 4 - y / 100 + y / 400 + offsets[usize::from(month - 1)] + i32::from(day)) % 7;
+    if weekday == 0 || weekday == 6 {
+        Status::NotInOffice
+    } else {
+        Status::InOffice
+    }
+}
+fn migrate_legacy(year: i32, legacy: Vec<LegacyMonth>) -> Result<Vec<MonthRecord>, String> {
+    let mut months = empty_year();
+    let mut seen_months = HashSet::new();
+    for month in legacy {
+        if days_in_month(year, month.month).is_none() || !seen_months.insert(month.month) {
+            return Err(format!(
+                "Invalid or duplicate legacy month: {}.",
+                month.month
+            ));
+        }
+        let mut seen_days = HashSet::new();
+        for day in month.days {
+            validate_date(year, month.month, day.day)?;
+            if !seen_days.insert(day.day) {
+                return Err(format!(
+                    "Duplicate legacy day {} in month {}.",
+                    day.day, month.month
+                ));
+            }
+            let status = match day.status {
+                LegacyStatus::InOffice | LegacyStatus::PlanInOffice => Status::InOffice,
+                LegacyStatus::PlanNotInOffice => Status::PlanNotInOffice,
+                LegacyStatus::NotInOffice => Status::NotInOffice,
+            };
+            if status != default_status(year, month.month, day.day) {
+                months[usize::from(month.month - 1)].days.push(DayRecord {
+                    day: day.day,
+                    status,
+                });
+            }
+        }
+    }
+    for month in &mut months {
+        month.days.sort_by_key(|day| day.day);
+    }
+    Ok(months)
+}
+fn invalid_file(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("Invalid attendance file {}: {error} The file has not been changed. Repair it or move it aside, then retry.", path.display())
+}
+fn preserve_legacy(path: &Path, source: &[u8]) -> Result<(), String> {
+    // A successful backup is immutable. A mismatching backup must never be replaced.
+    match fs::read(path) {
+        Ok(existing) if existing == source => return Ok(()),
+        Ok(_) => {
+            return Err(format!(
+                "Legacy backup {} differs from the source. Preserve both files and resolve this conflict before retrying; neither has been changed.",
+                path.display()
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(file_error("read legacy backup", path, error)),
+    }
+    let parent = path
+        .parent()
+        .ok_or("Legacy backup has no parent directory.")?;
+    let mut temporary = NamedTempFile::new_in(parent)
+        .map_err(|error| file_error("create legacy backup", path, error))?;
+    temporary
+        .write_all(source)
+        .map_err(|error| file_error("write legacy backup", path, error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| file_error("flush legacy backup", path, error))?;
+    temporary.persist_noclobber(path).map_err(|error| {
+        file_error(
+            "preserve legacy backup without replacing it",
+            path,
+            error.error,
+        )
+    })?;
     Ok(())
 }
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
@@ -233,8 +380,14 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     Ok(())
 }
 fn file_error(action: &str, path: &Path, error: impl std::fmt::Display) -> String {
-    format!("Could not {action} {}: {error}. Check file/directory permissions and free disk space. Move the application and its JSON files to a writable folder if needed; no fallback directory is used.", path.display())
+    let guidance = if cfg!(target_os = "ios") {
+        "The files remain inside this app's private storage; no fallback directory is used."
+    } else {
+        "Move the application and its JSON files to a writable folder if needed; no fallback directory is used."
+    };
+    format!("Could not {action} {}: {error}. Check file/directory permissions and free disk space. {guidance}", path.display())
 }
+#[cfg(not(target_os = "ios"))]
 fn directory_for_executable(executable: &Path, macos: bool) -> Result<PathBuf, String> {
     if macos {
         if let Some(bundle) = executable
@@ -252,6 +405,7 @@ fn directory_for_executable(executable: &Path, macos: bool) -> Result<PathBuf, S
         .map(Path::to_path_buf)
         .ok_or("Application executable has no parent directory.".into())
 }
+#[cfg(not(target_os = "ios"))]
 pub fn application_directory() -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
         return Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -311,17 +465,17 @@ mod tests {
         .is_ok());
     }
     #[test]
-    fn omitted_transparent_days_and_round_trip_preserve_other_records() {
+    fn exceptions_round_trip_preserve_other_dates_and_reset_omits_defaults() {
         let (directory, storage) = fixture();
         for (month, day, status) in [
-            (1, 1, Status::InOffice),
-            (12, 31, Status::PlanInOffice),
+            (1, 1, Status::NotInOffice),
+            (12, 31, Status::NotInOffice),
             (2, 29, Status::PlanNotInOffice),
         ] {
             storage.set_day(2024, month, day, status).unwrap();
         }
         storage.set_day(2023, 12, 31, Status::InOffice).unwrap();
-        storage.set_day(2024, 1, 1, Status::NotInOffice).unwrap();
+        storage.set_day(2024, 1, 1, Status::InOffice).unwrap();
         let restarted = Storage::new(directory.path().to_path_buf());
         let months = restarted.load_year(2024).unwrap();
         assert!(months[0].days.is_empty());
@@ -336,13 +490,14 @@ mod tests {
             months[11].days,
             vec![DayRecord {
                 day: 31,
-                status: Status::PlanInOffice
+                status: Status::NotInOffice
             }]
         );
         assert_eq!(restarted.load_year(2023).unwrap()[11].days.len(), 1);
-        assert!(!fs::read_to_string(directory.path().join("2024.json"))
+        let file: YearFile = read_json(&directory.path().join("2024.json"))
             .unwrap()
-            .contains("\"not-in-office\""));
+            .unwrap();
+        assert_eq!(file.version, 2);
     }
     #[test]
     fn missing_files_are_empty_but_malformed_files_are_never_replaced() {
@@ -357,11 +512,16 @@ mod tests {
             "broken json",
             r#"[{"month":1,"days":[{"day":1,"status":"unknown"}]}]"#,
             r#"[{"month":2,"days":[{"day":29,"status":"in-office"}]}]"#,
-            r#"[{"month":1,"days":[{"day":1,"status":"not-in-office"}]}]"#,
             r#"[{"month":1,"days":[]},{"month":1,"days":[]}]"#,
             r#"[{"month":1,"days":[{"day":1,"status":"in-office"},{"day":1,"status":"in-office"}]}]"#,
             r#"[{"month":13,"days":[]}]"#,
             r#"[{"month":1,"days":[],"unexpected":true}]"#,
+            r#"{"version":1,"months":[]}"#,
+            r#"{"version":3,"months":[]}"#,
+            r#"{"version":2,"months":[{"month":1,"days":[{"day":1,"status":"plan-in-office"}]}]}"#,
+            r#"{"version":2,"months":[{"month":1,"days":[{"day":1,"status":"in-office"}]}]}"#,
+            r#"{"version":2,"months":[{"month":1,"days":[{"day":3,"status":"not-in-office"}]}]}"#,
+            r#"{"months":[]}"#,
         ] {
             fs::write(&path, bad).unwrap();
             assert!(storage.load_year(2026).is_err(), "{bad}");
@@ -370,12 +530,13 @@ mod tests {
                 "{bad}"
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+            assert!(!directory.path().join("2026.legacy-v1.json").exists());
         }
     }
     #[test]
     fn leap_years_and_invalid_dates() {
         let (_directory, storage) = fixture();
-        assert!(storage.set_day(2000, 2, 29, Status::InOffice).is_ok());
+        assert!(storage.set_day(2000, 2, 29, Status::NotInOffice).is_ok());
         for (year, month, day) in [
             (1900, 2, 29),
             (2026, 4, 31),
@@ -431,11 +592,11 @@ mod tests {
     fn read_only_directory_does_not_replace_valid_source_or_leave_temporary_files() {
         use std::os::unix::fs::PermissionsExt;
         let (directory, storage) = fixture();
-        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
+        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
         let path = directory.path().join("2026.json");
         let original = fs::read(&path).unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
-        let result = storage.set_day(2026, 1, 2, Status::PlanInOffice);
+        let result = storage.set_day(2026, 1, 2, Status::PlanNotInOffice);
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.unwrap_err().contains("permissions"));
         assert_eq!(fs::read(&path).unwrap(), original);
@@ -446,33 +607,29 @@ mod tests {
         let (directory, storage) = fixture();
         fs::write(
             directory.path().join("2026.json"),
-            r#"[{"month":12,"days":[{"day":31,"status":"plan-in-office"}]}]"#,
+            r#"{"version":2,"months":[{"month":12,"days":[{"day":31,"status":"plan-not-in-office"}]}]}"#,
         )
         .unwrap();
-        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
+        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
         let months = storage.load_year(2026).unwrap();
         assert_eq!(months.len(), 12);
-        assert_eq!(months[0].days[0].status, Status::InOffice);
+        assert_eq!(months[0].days[0].status, Status::NotInOffice);
         assert_eq!(months[11].days[0].day, 31);
-        assert_eq!(months[11].days[0].status, Status::PlanInOffice);
+        assert_eq!(months[11].days[0].status, Status::PlanNotInOffice);
     }
     #[test]
     fn reapplying_states_is_idempotent_and_reset_omits_the_day() {
         let (directory, storage) = fixture();
-        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
+        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
         assert!(!directory.path().join("2026.json").exists());
-        for status in [
-            Status::InOffice,
-            Status::PlanInOffice,
-            Status::PlanNotInOffice,
-        ] {
+        for status in [Status::NotInOffice, Status::PlanNotInOffice] {
             storage.set_day(2026, 1, 1, status).unwrap();
             let first = fs::read(directory.path().join("2026.json")).unwrap();
             storage.set_day(2026, 1, 1, status).unwrap();
             assert_eq!(fs::read(directory.path().join("2026.json")).unwrap(), first);
             assert_eq!(storage.load_year(2026).unwrap()[0].days[0].status, status);
         }
-        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
+        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
         assert!(storage.load_year(2026).unwrap()[0].days.is_empty());
         assert!(!fs::read_to_string(directory.path().join("2026.json"))
             .unwrap()
@@ -483,9 +640,9 @@ mod tests {
     fn same_state_skips_writing_even_in_a_read_only_directory() {
         use std::os::unix::fs::PermissionsExt;
         let (directory, storage) = fixture();
-        storage.set_day(2026, 1, 1, Status::InOffice).unwrap();
+        storage.set_day(2026, 1, 1, Status::NotInOffice).unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
-        let result = storage.set_day(2026, 1, 1, Status::InOffice);
+        let result = storage.set_day(2026, 1, 1, Status::NotInOffice);
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_ok());
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -502,7 +659,7 @@ mod tests {
                     shared
                         .lock()
                         .unwrap()
-                        .set_day(2026, 1, day, Status::InOffice)
+                        .set_day(2026, 1, day, Status::PlanNotInOffice)
                         .unwrap()
                 })
             })
@@ -538,5 +695,173 @@ mod tests {
             directory_for_executable(Path::new("/home/user/return-to-metric"), true).unwrap(),
             PathBuf::from("/home/user")
         );
+    }
+    #[test]
+    fn historical_and_future_defaults_follow_gregorian_weekdays() {
+        for (year, month, day, expected) in [
+            (1, 1, 1, Status::InOffice),
+            (1900, 2, 28, Status::InOffice),
+            (2000, 2, 29, Status::InOffice),
+            (2026, 1, 2, Status::InOffice),
+            (2026, 1, 3, Status::NotInOffice),
+            (2026, 1, 4, Status::NotInOffice),
+            (2040, 1, 1, Status::NotInOffice),
+        ] {
+            assert_eq!(
+                default_status(year, month, day),
+                expected,
+                "{year}-{month}-{day}"
+            );
+        }
+    }
+    #[test]
+    fn weekend_white_and_orange_overrides_round_trip_and_reset_removes_exception() {
+        let (directory, storage) = fixture();
+        storage.set_day(2026, 1, 3, Status::InOffice).unwrap();
+        storage
+            .set_day(2026, 1, 4, Status::PlanNotInOffice)
+            .unwrap();
+        let restarted = Storage::new(directory.path().to_path_buf());
+        assert_eq!(
+            restarted.load_year(2026).unwrap()[0].days,
+            vec![
+                DayRecord {
+                    day: 3,
+                    status: Status::InOffice
+                },
+                DayRecord {
+                    day: 4,
+                    status: Status::PlanNotInOffice
+                },
+            ]
+        );
+        restarted.set_day(2026, 1, 3, Status::NotInOffice).unwrap();
+        restarted.set_day(2026, 1, 4, Status::NotInOffice).unwrap();
+        assert!(restarted.load_year(2026).unwrap()[0].days.is_empty());
+    }
+    #[test]
+    fn legacy_migration_maps_all_explicit_states_preserves_exact_source_and_is_idempotent() {
+        let (directory, storage) = fixture();
+        let path = directory.path().join("2026.json");
+        let backup = directory.path().join("2026.legacy-v1.json");
+        let source = br#"[
+          {"month":1,"days":[
+            {"day":1,"status":"in-office"},
+            {"day":2,"status":"plan-in-office"},
+            {"day":3,"status":"in-office"},
+            {"day":4,"status":"plan-in-office"},
+            {"day":5,"status":"plan-not-in-office"},
+            {"day":6,"status":"not-in-office"}
+          ]}
+        ]
+        "#;
+        fs::write(&path, source).unwrap();
+        let months = storage.load_year(2026).unwrap();
+        assert_eq!(
+            months[0].days,
+            vec![
+                DayRecord {
+                    day: 3,
+                    status: Status::InOffice
+                },
+                DayRecord {
+                    day: 4,
+                    status: Status::InOffice
+                },
+                DayRecord {
+                    day: 5,
+                    status: Status::PlanNotInOffice
+                },
+                DayRecord {
+                    day: 6,
+                    status: Status::NotInOffice
+                },
+            ]
+        );
+        assert_eq!(fs::read(&backup).unwrap(), source);
+        let migrated = fs::read(&path).unwrap();
+        assert_eq!(read_json::<YearFile>(&path).unwrap().unwrap().version, 2);
+        for _ in 0..3 {
+            assert_eq!(storage.load_year(2026).unwrap(), months);
+            assert_eq!(fs::read(&path).unwrap(), migrated);
+            assert_eq!(fs::read(&backup).unwrap(), source);
+        }
+        storage.set_day(2026, 1, 6, Status::InOffice).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), source);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+    #[test]
+    fn matching_backup_allows_interrupted_migration_to_retry_but_conflicting_backup_blocks_it() {
+        let (directory, storage) = fixture();
+        let path = directory.path().join("2026.json");
+        let backup = directory.path().join("2026.legacy-v1.json");
+        let source = r#"[{"month":1,"days":[{"day":3,"status":"plan-in-office"}]}]"#;
+        fs::write(&path, source).unwrap();
+        fs::write(&backup, "another source").unwrap();
+        assert!(storage.load_year(2026).unwrap_err().contains("differs"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "another source");
+        fs::write(&backup, source).unwrap();
+        assert_eq!(
+            storage.load_year(2026).unwrap()[0].days[0].status,
+            Status::InOffice
+        );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), source);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn migration_failure_preserves_original_and_successful_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let (directory, storage) = fixture();
+        let path = directory.path().join("2026.json");
+        let backup = directory.path().join("2026.legacy-v1.json");
+        let source = r#"[{"month":1,"days":[{"day":3,"status":"plan-in-office"}]}]"#;
+        fs::write(&path, source).unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let failed_backup = storage.load_year(2026);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed_backup.unwrap_err().contains("permissions"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert!(!backup.exists());
+        preserve_legacy(&backup, source.as_bytes()).unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let failed_replace = storage.load_year(2026);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed_replace.unwrap_err().contains("permissions"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), source);
+        assert!(storage.load_year(2026).is_ok());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+    #[test]
+    fn rapid_changes_during_legacy_migration_preserve_records_and_a_single_backup() {
+        use std::sync::{Arc, Mutex};
+        let (directory, storage) = fixture();
+        let source = r#"[{"month":12,"days":[{"day":31,"status":"plan-not-in-office"}]}]"#;
+        fs::write(directory.path().join("2026.json"), source).unwrap();
+        let shared = Arc::new(Mutex::new(storage));
+        let threads: Vec<_> = (1..=7)
+            .map(|day| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    shared
+                        .lock()
+                        .unwrap()
+                        .set_day(2026, 1, day, Status::PlanNotInOffice)
+                        .unwrap();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let months = shared.lock().unwrap().load_year(2026).unwrap();
+        assert_eq!(months[0].days.len(), 7);
+        assert_eq!(months[11].days[0].status, Status::PlanNotInOffice);
+        assert_eq!(
+            fs::read_to_string(directory.path().join("2026.legacy-v1.json")).unwrap(),
+            source
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
     }
 }

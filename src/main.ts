@@ -1,6 +1,6 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, dateKey, isStatus, requiredYears, statPresentation } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, requiredYears, statPresentation, statusForDate } from "./domain";
 import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
 import {
@@ -20,6 +20,7 @@ let generation = 0;
 let loadFailed = false;
 let retryAction: () => void = () => void initialize();
 let selectedStatus: Status = "in-office";
+let restoringDefaults = false;
 let closeListenerInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
@@ -32,6 +33,7 @@ app.innerHTML = `
       <div class="save-info"><span class="save-dot" aria-hidden="true"></span><span id="save-state" role="status">Loading local files…</span></div>
     </header>
     <section class="policy-panel" aria-labelledby="policy-title">
+      <button id="policy-toggle" class="policy-toggle" type="button" aria-expanded="false" aria-controls="policy-form policy-note">Office policy</button>
       <div class="policy-intro"><h2 id="policy-title">Your office policy</h2><p>Keep the best weeks in your rolling window.</p></div>
       <form id="policy-form">
         <label>Rolling window<span class="input-wrap"><input id="window" type="number" min="1" step="1" required aria-label="Rolling window in weeks"><span>weeks</span></span></label>
@@ -39,25 +41,25 @@ app.innerHTML = `
         <label>Office target<span class="input-wrap"><input id="target" type="number" min="0" max="7" step="any" required aria-label="Expected office days per week"><span>days / week</span></span></label>
         <button type="submit" class="primary" id="apply">Apply policy</button>
       </form>
-      <p class="policy-note">The 3-day target is an editable starting value, not a statement of your company's policy.</p>
+      <p class="policy-note" id="policy-note">The 3-day target is an editable starting value, not a statement of your company's policy.</p>
     </section>
     <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="retry" type="button">Retry loading</button><button id="dismiss" type="button" aria-label="Dismiss error">Dismiss</button></div>
     <section class="calendar-section" aria-labelledby="year-title">
       <div class="calendar-toolbar">
         <div class="year-nav"><h2 id="year-title" aria-live="polite"></h2><button id="today" type="button" class="today-button">Today</button><span id="week-loading" role="status"></span></div>
-        <fieldset class="state-selector" id="state-selector">
+        <div class="attendance-controls"><fieldset class="state-selector" id="state-selector">
           <legend class="sr-only">Attendance state to apply</legend>
           <label><input type="radio" name="attendance-state" value="in-office" class="in-office" checked><span>In office</span></label>
-          <label><input type="radio" name="attendance-state" value="plan-in-office" class="plan-in-office"><span>Plan in</span></label>
-          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan out</span></label>
+          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan not in office</span></label>
           <label><input type="radio" name="attendance-state" value="not-in-office" class="not-in-office"><span>Not in office</span></label>
         </fieldset>
+        <button id="restore-defaults" class="restore-defaults" type="button" aria-pressed="false">Restore defaults</button></div>
       </div>
-      <p class="calendar-help">Choose a state above · Left-click a date to apply · Right-click to reset · Scroll to any week. Blue and orange days count.</p>
+      <p class="calendar-help"><span class="defaults-help">White weekdays, red weekends by default, past and future. </span><span id="edit-help">Tap/click applies selection; right-click or Restore defaults resets a date.</span></p>
       <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Infinite attendance calendar. Scroll up or down for other weeks; use arrow or Page Up and Page Down keys.">
         <table class="calendar"><caption class="sr-only">Sunday to Saturday calendar with a rolling office-days average for each week.</caption>
           <colgroup><col class="month-col"><col span="7" class="day-col"><col class="stats-col"></colgroup>
-          <thead><tr><th scope="col" class="month-heading">Month</th><th scope="col">Sunday</th><th scope="col">Monday</th><th scope="col">Tuesday</th><th scope="col">Wednesday</th><th scope="col">Thursday</th><th scope="col">Friday</th><th scope="col">Saturday</th><th scope="col" class="stats-heading">Office days<span>per week</span></th></tr></thead>
+          <thead><tr><th scope="col" class="month-heading">Month</th>${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((day) => `<th scope="col" aria-label="${day}"><span class="weekday-full">${day}</span><span class="weekday-short" aria-hidden="true">${day.slice(0, 3)}</span></th>`).join("")}<th scope="col" class="stats-heading">Office days<span>per week</span></th></tr></thead>
           <tbody id="calendar-body"></tbody>
         </table>
       </div>
@@ -97,6 +99,7 @@ function showPolicy(): void {
   element<HTMLInputElement>("dropped").value = String(store.policy.droppedWeeks);
   element<HTMLInputElement>("dropped").max = String(store.policy.windowWeeks - 1);
   element<HTMLInputElement>("target").value = String(store.policy.expectedDays);
+  element("policy-toggle").textContent = `Policy: ${store.policy.windowWeeks} weeks, drop ${store.policy.droppedWeeks}, target ${store.policy.expectedDays}`;
 }
 function saveDate(date: Date, status: Status): void {
   pending++;
@@ -125,23 +128,23 @@ function renderCalendar(): void {
     row.append(gutter);
     week.forEach((date) => {
       const key = dateKey(date);
-      const status = store.attendance.get(key) ?? "not-in-office";
+      const status = statusForDate(date, store.attendance);
       const cell = document.createElement("td");
       const button = document.createElement("button");
       button.type = "button";
       button.className = `date-cell ${status}`;
       button.dataset.date = key;
-      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to apply ${STATUS_LABELS[selectedStatus]}; right-click to reset to Not in office.`);
+      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. ${restoringDefaults ? `Activate to restore default: ${STATUS_LABELS[defaultStatus(date)]}` : `Activate to apply ${STATUS_LABELS[selectedStatus]}`}; right-click to restore default: ${STATUS_LABELS[defaultStatus(date)]}.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
       button.textContent = String(date.getDate());
       if (key === dateKey(today)) {
         button.classList.add("current-day");
         button.setAttribute("aria-current", "date");
       }
-      button.addEventListener("click", () => saveDate(date, selectedStatus));
+      button.addEventListener("click", () => saveDate(date, restoringDefaults ? defaultStatus(date) : selectedStatus));
       button.addEventListener("contextmenu", (event) => {
         event.preventDefault();
-        saveDate(date, "not-in-office");
+        saveDate(date, defaultStatus(date));
       });
       cell.append(button);
       row.append(cell);
@@ -250,15 +253,36 @@ const resizeObserver = new ResizeObserver(() => {
 });
 resizeObserver.observe(element("calendar-scroll"));
 element("today").addEventListener("click", () => void returnToday());
-element("state-selector").addEventListener("change", (event) => {
+function selectState(event: Event): void {
   const input = event.target;
   if (!(input instanceof HTMLInputElement) || !input.checked) return;
   if (!isStatus(input.value)) {
     showError("The selected attendance state is invalid. Reload the application.");
     return;
   }
+  if (!restoringDefaults && selectedStatus === input.value) return;
   selectedStatus = input.value;
+  restoringDefaults = false;
+  updateEditMode();
   if (ready) renderCalendar();
+}
+element("state-selector").addEventListener("change", selectState);
+element("state-selector").addEventListener("click", selectState);
+function updateEditMode(): void {
+  element("restore-defaults").setAttribute("aria-pressed", String(restoringDefaults));
+  element("edit-help").textContent = restoringDefaults
+    ? "Tap/click dates to restore their weekday/weekend defaults. Select a state to finish resetting."
+    : "Tap/click applies selection; right-click or Restore defaults resets a date.";
+}
+element("restore-defaults").addEventListener("click", () => {
+  restoringDefaults = !restoringDefaults;
+  updateEditMode();
+  if (ready) renderCalendar();
+});
+element("policy-toggle").addEventListener("click", () => {
+  const expanded = element("policy-toggle").getAttribute("aria-expanded") !== "true";
+  element("policy-toggle").setAttribute("aria-expanded", String(expanded));
+  document.querySelector(".policy-panel")!.classList.toggle("policy-expanded", expanded);
 });
 element("dismiss").addEventListener("click", () => {
   element("error").hidden = true;
