@@ -215,3 +215,61 @@ test("displays white weekdays and red weekends with five-day default stats, and 
   await weekday.click({ button: "right" });
   await expect(weekday).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
 });
+
+test.describe("touch-sized calendar", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
+
+  test("fits narrow portrait and landscape screens with accessible policy disclosure and no horizontal or outer scroll", async ({ page }, testInfo) => {
+    await openCalendar(page);
+    const initialWeek = await page.locator("#calendar-body tr").nth(24).getAttribute("data-week");
+    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 667 }, { width: 393, height: 852 }, { width: 852, height: 393 }]) {
+      await page.setViewportSize(size);
+      await expect(page.locator("#policy-form")).toBeHidden();
+      await expect(page.locator(".weekday-short").first()).toBeVisible();
+      for (const expanded of [false, true]) {
+        if (expanded) await page.locator("#policy-toggle").tap();
+        await expect(page.locator("#policy-toggle")).toHaveAttribute("aria-expanded", String(expanded));
+        const metrics = await page.evaluate(() => {
+          const scroll = document.getElementById("calendar-scroll")!;
+          return {
+            outerHeight: document.documentElement.scrollHeight, height: innerHeight,
+            outerWidth: document.documentElement.scrollWidth, width: innerWidth,
+            footer: document.querySelector(".storage-footer")!.getBoundingClientRect().bottom,
+            calendar: scroll.clientHeight, calendarWidth: scroll.clientWidth, contentWidth: scroll.scrollWidth,
+          };
+        });
+        expect(metrics.outerHeight).toBeLessThanOrEqual(metrics.height);
+        expect(metrics.outerWidth).toBeLessThanOrEqual(metrics.width);
+        expect(metrics.footer).toBeLessThanOrEqual(metrics.height);
+        expect(metrics.calendar).toBeGreaterThanOrEqual(90);
+        expect(metrics.contentWidth).toBeLessThanOrEqual(metrics.calendarWidth);
+        if (expanded) await page.locator("#policy-toggle").tap();
+      }
+      await expect(page.locator("#calendar-body tr").nth(24)).toHaveAttribute("data-week", initialWeek!);
+    }
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.screenshot({ path: testInfo.outputPath("iOS-size-WebKit.png") });
+  });
+
+  test("uses taps to apply absences and restore date defaults, including when reselecting an already checked state", async ({ page }) => {
+    await openCalendar(page);
+    const cells = page.locator("#calendar-body tr").nth(24).locator(".date-cell");
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    await cells.nth(0).tap();
+    await cells.nth(1).tap();
+    await expect(cells.nth(0)).toHaveClass(/plan-not-in-office/);
+    await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
+    await page.getByRole("button", { name: "Restore defaults", exact: true }).tap();
+    await expect(page.locator("#restore-defaults")).toHaveAttribute("aria-pressed", "true");
+    await cells.nth(0).tap();
+    await cells.nth(1).tap();
+    await expect(cells.nth(0)).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
+    await expect(cells.nth(1)).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    await expect(page.locator("#restore-defaults")).toHaveAttribute("aria-pressed", "false");
+    await cells.nth(1).tap();
+    await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
+    await waitForAnchor(page, 52);
+    await expect(page.locator("#calendar-body tr")).toHaveCount(64);
+  });
+});

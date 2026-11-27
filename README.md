@@ -1,6 +1,6 @@
 # Return to Metric
 
-A local-first Tauri 2 desktop calendar for tracking office attendance. The frontend is plain TypeScript, CSS, and Vite; Rust owns all filesystem access. No account, network service, or localStorage is required.
+A local-first Tauri 2 desktop and iOS calendar for tracking office attendance. The frontend is plain TypeScript, CSS, and Vite; Rust owns all filesystem access. No account, network service, iCloud integration, or localStorage is required.
 
 ## Calendar and policy
 
@@ -20,7 +20,9 @@ Choose one of the three checkbox-style state options above the calendar. They ar
 
 **Every Monday–Friday defaults to white/In office; every Saturday–Sunday defaults to red/Not in office. These defaults apply to all dates, past and future**, including years with no attendance file. Historical statistics intentionally change: an omitted historical weekday now counts as attendance. White weekend overrides count too; orange never counts.
 
-Right-click a date to restore its **weekday/weekend default**, regardless of the selected option; the date's context menu is suppressed and its stored exception is removed. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
+Right-click a date to restore its **weekday/weekend default**, regardless of the selected option; the date's context menu is suppressed and its stored exception is removed. On touch screens, enable **Restore defaults**, then tap dates to reset them. Its pressed appearance and instructions indicate reset mode; select any state (even the already-checked option) or press Restore defaults again to finish resetting. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
+
+On phones, the same seven-day calendar fits without horizontal or outer scrolling, uses short weekday headings, respects safe areas, and keeps its header and footers visible. **Policy** expands the settings without navigating away. Portrait/landscape changes retain the visible week. The calendar remains the only scrolling area; no long-press gesture is required to reset a date.
 
 For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count white/In office days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing records use the date-dependent defaults; a week without exceptions has five office days. The denominator never shrinks to the number of populated weeks. Failed or malformed file loads remain errors, not default-shaped successes.
 
@@ -64,7 +66,7 @@ If Finder automation prevents DMG creation on macOS, `npm run tauri build -- --b
 
 `npm run tauri build` produces the executable and platform installers in `src-tauri/target/release/bundle/` (on macOS, `.app` under `macos/` and `.dmg` under `dmg/`). Distribution signing/notarization requires your own platform credentials and is not configured. For macOS development builds, ad-hoc signing is sufficient for local use.
 
-**Release storage is application-adjacent, not OS app-data storage:**
+**Desktop release storage remains application-adjacent. iOS uses private persistent app storage instead:**
 
 | Application form | Data directory |
 | --- | --- |
@@ -72,11 +74,84 @@ If Finder automation prevents DMG creation on macOS, `npm run tauri build -- --b
 | Unbundled executable `/path/return-to-metric` | `/path/` |
 | Windows executable `C:\path\return-to-metric.exe` | `C:\path\` |
 | Linux executable | Directory of the actual executable, not the AppImage file's enclosing folder if it runs from a mounted image |
-| Debug/development build | This checkout's `attendance-data/`, independent of `target/` |
+| Desktop debug/development build | This checkout's `attendance-data/`, independent of `target/` |
+| iOS (device or simulator, debug or release) | `<app data container>/Library/Application Support/com.return-to-metric.ios/attendance-data/` |
 
 For Linux application-adjacent writable storage, use the unbundled executable rather than a read-only AppImage mount. Keep the app and JSON files together when moving or upgrading it. On macOS, drag the app off its read-only installer image into a **writable folder** before running it. Gatekeeper may translocate an untrusted downloaded app; approve/move it normally before use and check the displayed path. Application-adjacent storage may also require moving an app out of a protected system install directory. There is **no silent fallback** to another directory.
 
 The footer shows the actual data directory. On first startup, a default `settings.json` is written there. Missing year files mean no exceptions (weekdays in office, weekends absent). Attendance files are created for edited years or migrated when a legacy year is loaded. All years needed by visible complete weeks **and their full rolling history** are loaded, including year crossings and windows longer than a year.
+
+iOS resolves its path through Tauri's native app-data API, never the read-only executable bundle or a cache directory. It uses the same yearly schema, migration backups, policy file and atomic writes as desktop. Files are private, not exposed through Files/file sharing, and do not sync with the Mac app or iCloud. iOS may include app data in normal device backups according to your device settings. **Deleting the iOS app deletes these local JSON files.** Retain the same bundle identifier when upgrading; changing it creates a separate app/container. Back up through Xcode's device-container tools before deleting/re-signing/replacing an installation whose data you need.
+
+## iOS build and sideloading
+
+The generated Xcode project, native entry point, icons and native UI regression test are checked in under `src-tauri/gen/apple/`. iOS-specific configuration is in `src-tauri/tauri.ios.conf.json`; macOS configuration/storage is unchanged. Builds require **full Xcode**, an installed iOS SDK/simulator runtime, stable Rust with mobile targets, Node/npm, CocoaPods and XcodeGen. Command Line Tools alone are insufficient.
+
+```sh
+# Per-shell selection: does not change the machine's shared xcode-select setting.
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+brew install cocoapods xcodegen libimobiledevice
+npm ci
+npm run build
+```
+
+If your desktop Rust came from Homebrew without mobile standard libraries, use Homebrew's keg-only Rustup **per shell**, without changing the shared desktop toolchain. The validation build used:
+
+```sh
+brew install rustup
+export PATH="$(brew --prefix rustup)/bin:$PATH"
+export RUSTUP_HOME="$PWD/src-tauri/target/rustup"
+export RUSTUP_TOOLCHAIN=stable
+rustup toolchain install stable --profile minimal \
+  --target aarch64-apple-ios,aarch64-apple-ios-sim
+```
+
+Use `npm run tauri ios init -- --skip-targets-install` only if re-initializing the Apple target. Keep the checked-in `project.yml` customizations; `xcodegen generate --spec src-tauri/gen/apple/project.yml` regenerates the Xcode project from them.
+
+For normal simulator development, run `npm run tauri ios dev -- "Your simulator name"`. For a standalone, offline simulator build:
+
+```sh
+npm run tauri ios build -- --target aarch64-sim --no-sign --ci
+```
+
+On a physical iPhone, **signing and provisioning are your responsibility**. In Xcode, select your own account/team and valid provisioning for the app, or use your own compatible re-signing/sideload workflow. No signing credentials are stored in this repository. Open a production-configured Xcode session with:
+
+```sh
+npm run tauri ios build -- --open
+```
+
+Keep that CLI process running while building in Xcode: the generated Rust build phase obtains its options from the CLI's local server. Build/archive the `return-to-metric_iOS` scheme, sign/export it for your device, then install with your chosen sideload method. Account/profile restrictions and expiration still apply. No App Store submission is necessary.
+
+**An unsigned device IPA is not directly installable as-is and is not universally accepted by sideload tools.** It is an input to a re-signing/provisioning workflow; build and sign from source in Xcode if your tool does not support it. An ARM64 **simulator** `.app` is not an iPhone binary despite sharing the CPU architecture; install it only with `xcrun simctl install <simulator-id> "/path/Return to Metric.app"`. Standalone builds embed the frontend and do not require Vite, a server, or a network connection.
+
+### SDK-detection workaround and native tests
+
+On the validation machine, the Tauri CLI reported “Xcode Simulator SDK 27.2 is not installed” even though full Xcode and `xcrun --sdk iphonesimulator --show-sdk-path` resolved it. Production builds succeeded through a generic Xcode destination while the CLI options server stayed running:
+
+```sh
+# Terminal 1: leave running; unsigned simulator validation only.
+npm run tauri ios build -- --open --target aarch64-sim --no-sign --ci
+
+# Terminal 2: same DEVELOPER_DIR/Rust environment.
+xcodebuild -project src-tauri/gen/apple/return-to-metric.xcodeproj \
+  -scheme return-to-metric_iOS -configuration release \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath src-tauri/target/ios-production CODE_SIGNING_ALLOWED=NO build
+```
+
+The simulator app is `src-tauri/target/ios-production/Build/Products/release-iphonesimulator/Return to Metric.app`. For an **unsigned device build**, substitute `-sdk iphoneos`, `-destination 'generic/platform=iOS'` and a separate derived-data directory; it still requires your signing/provisioning before device installation.
+
+Run the native UI test on a simulator you own (not an unrelated user's running simulator):
+
+```sh
+xcodebuild -project src-tauri/gen/apple/return-to-metric.xcodeproj \
+  -scheme return-to-metric_iOS -configuration release \
+  -sdk iphonesimulator -destination 'platform=iOS Simulator,id=YOUR_SIMULATOR_ID' \
+  -derivedDataPath src-tauri/target/ios-production CODE_SIGNING_ALLOWED=NO test
+```
+
+WebKit tests separately exercise real taps and narrow portrait/landscape layout; their IPC mock is test-only. Native simulator execution exercises the actual Rust backend and private storage, not that mock.
 
 ## JSON files
 
@@ -135,6 +210,6 @@ Unknown fields/statuses/versions, duplicate months/days, invalid dates (includin
 
 ## Save behavior and recovery
 
-Each requested date state joins a serialized frontend queue; changing the selector afterward does not alter already queued actions. State changes become visible only after Rust acknowledges the save. Reapplying an unchanged state skips the write. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Right-click resets omit the day from the saved JSON. Temporary files are automatically cleaned up on a failed write. The single-instance plugin focuses the existing window rather than allowing two app processes to race writes. Do not externally edit data files while the app is running.
+Each requested date state joins a serialized frontend queue; changing the selector/reset mode afterward does not alter already queued actions. State changes become visible only after Rust acknowledges the save. Reapplying an unchanged state skips the write. Rust holds a storage mutex, re-reads the complete affected year, changes only that date, writes and flushes a temporary file in the same directory, then atomically replaces the year file. Other months, dates, and years are preserved. Right-click and touch resets omit the day from the saved JSON. Temporary files are automatically cleaned up on a failed write. On desktop, the single-instance plugin focuses the existing window rather than allowing two app processes to race writes; it is not loaded on iOS. Do not externally edit data files while the app is running.
 
-Permission errors, disk-full errors, and corrupted files appear in an actionable banner with their path. Failed changes remain unapplied; dismissing an error does not save or retry the failed click. Correct permissions/free space and activate the date again; for failed startup use **Retry loading**. Window close is prevented while changes are pending; wait for the saving indicator to finish before quitting or force-terminating the app. Keep backups of these plain JSON files; atomic replacement prevents partial-file saves but is not a backup or a guarantee against hardware/power failure.
+Permission errors, disk-full errors, and corrupted files appear in an actionable banner with their path. Failed changes remain unapplied; dismissing an error does not save or retry the failed click. Correct permissions/free space and activate the date again; for failed startup use **Retry loading**. Desktop window close is prevented while changes are pending. iOS suspension/force-termination cannot be prevented: wait for **All changes saved** before leaving/force-quitting the app. Keep backups of these plain JSON files; atomic replacement prevents partial-file saves but is not a backup or a guarantee against hardware/power failure.

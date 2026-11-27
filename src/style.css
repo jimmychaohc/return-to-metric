@@ -30,6 +30,7 @@ h1 { font-size: 30px; letter-spacing: -.055em; margin: 0; font-weight: 650; }
 h2 { font-size: 15px; margin: 0; font-weight: 650; }
 .policy-intro p { color: #687263; font-size: 12px; margin: 7px 0 0; }
 form { display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; }
+.policy-toggle { display: none; }
 label { display: flex; flex-direction: column; gap: 7px; font-size: 11px; color: #667164; font-weight: 600; }
 .input-wrap { display: flex; align-items: center; gap: 4px; background: #fcfcf8; border: 1px solid #d7dcd0; border-radius: 6px; padding: 7px 10px; height: 38px; }
 input { width: 58px; background: transparent; border: 0; color: #3d473e; padding: 0; font-size: 15px; }
@@ -50,6 +51,9 @@ input { width: 58px; background: transparent; border: 0; color: #3d473e; padding
 .year-nav .today-button { font-size: 11px; margin-left: 4px; }
 #week-loading { font-size: 11px; color: #65725e; }
 .state-selector { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.attendance-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.restore-defaults { border: 1px solid #9eac95; background: #fcfcf8; border-radius: 5px; padding: 6px 9px; font-size: 11px; }
+.restore-defaults[aria-pressed="true"] { background: #dce6d7; border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
 .state-selector label { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 11px; color: #65725e; font-weight: 400; cursor: pointer; padding: 5px 0; }
 .state-selector input { appearance: none; -webkit-appearance: none; margin: 0; padding: 0; width: 14px; height: 14px; border: 1px solid #9eac95; border-radius: 3px; position: relative; cursor: pointer; flex-shrink: 0; }
 .state-selector input:checked { border-color: #476c59; }
@@ -66,6 +70,7 @@ input { width: 58px; background: transparent; border: 0; color: #3d473e; padding
 .stats-col { width: 100px; }
 thead th { position: sticky; top: 0; z-index: 2; background: #eeefe8; height: 56px; border-bottom: 1px solid #dce1d4; font-size: 11px; font-weight: 500; color: #63725a; text-align: center; }
 thead .month-heading { font-size: 9px; color: #65725e; }
+.weekday-short { display: none; }
 .stats-heading { background: #e8ece1; }
 .stats-heading span { display: block; color: #65725e; font-size: 9px; margin-top: 4px; }
 tbody td { height: 66px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px; }
@@ -104,12 +109,58 @@ td.weekly-stat.below-target { background: #f0ddda; color: #874c47; }
   .calendar-section { margin-top: 14px; }
   .calendar-footer { padding-top: 8px; padding-bottom: 8px; }
 }
-@media (max-width: 620px) {
-  main { padding: 20px 12px; }
-  .app-header { align-items: flex-start; flex-direction: column; gap: 12px; }
-  h1 { font-size: 27px; }
-  .state-selector { gap: 10px; }
-  .calendar-footer, .storage-footer { flex-direction: column; }
-  .error-banner { flex-wrap: wrap; }
-  .error-banner span { flex-basis: 100%; }
+@media (max-width: 620px), (max-height: 600px) and (max-width: 960px) {
+  main { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+  .app-header { align-items: center; gap: 8px; margin-bottom: 8px; }
+  .eyebrow, .subtitle { display: none; }
+  h1 { font-size: 21px; }
+  .save-info { font-size: 9px; white-space: normal; max-width: 115px; }
+  .policy-panel { padding: 0; border: 0; border-radius: 6px; gap: 8px; }
+  .policy-intro { display: none; }
+  .policy-toggle { display: block; width: 100%; min-height: 40px; border: 1px solid #d7dcd0; background: #eeefe8; border-radius: 6px; padding: 8px; font-size: 11px; text-align: left; }
+  .policy-toggle::after { content: " +"; }
+  .policy-toggle[aria-expanded="true"]::after { content: " -"; }
+  .policy-panel form, .policy-panel .policy-note { display: none; }
+  .policy-panel.policy-expanded form { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-items: end; padding: 0 4px; }
+  .policy-panel.policy-expanded .policy-note { display: block; font-size: 9px; padding: 0 4px 6px; }
+  .policy-panel label { min-width: 0; font-size: 10px; gap: 4px; }
+  .input-wrap { padding: 7px; }
+  .input-wrap input { width: 100%; min-width: 0; font-size: 16px; }
+  .input-wrap span { display: none; }
+  .primary { padding: 0 4px; font-size: 10px; }
+  .calendar-section { margin-top: 8px; }
+  .calendar-toolbar { gap: 4px; }
+  .year-nav { gap: 3px; }
+  .year-nav h2 { margin: 0 6px 0 0; font-size: 21px; }
+  .year-nav button { height: 40px; }
+  .attendance-controls { width: 100%; gap: 5px; justify-content: space-between; }
+  .state-selector { gap: 8px; }
+  .state-selector label { min-height: 40px; gap: 4px; font-size: 10px; }
+  .state-selector input { width: 15px; height: 15px; }
+  .restore-defaults { min-height: 40px; padding: 4px 6px; font-size: 10px; }
+  .calendar-help { font-size: 9px; margin: 4px 0 6px; }
+  .defaults-help { display: none; }
+  .calendar { min-width: 0; }
+  .month-col { width: 27px; }
+  .stats-col { width: 48px; }
+  thead th { font-size: 10px; }
+  .weekday-full { display: none; }
+  .weekday-short { display: inline; }
+  .month-gutter { font-size: 9px; padding: 13px 1px 0; }
+  tbody td { padding: 4px 1px; }
+  .date-cell { padding: 10px 5px; font-size: 12px; border-radius: 3px; }
+  .current-day::after { left: 5px; }
+  td.weekly-stat { font-size: 15px; }
+  .calendar-footer { font-size: 8px; gap: 5px; padding: 6px 0; }
+  .calendar-footer > span:last-child { white-space: nowrap; }
+  .storage-footer { gap: 6px; font-size: 8px; margin-top: 0; padding-top: 6px; }
+  .local-label { font-size: 7px; padding: 2px 4px; }
+  .error-banner { gap: 6px; font-size: 10px; padding: 6px; margin-top: 6px; }
+  .error-banner span { max-height: 40px; }
+  .error-banner button { font-size: 10px; padding: 5px; }
+}
+@media (min-width: 621px) and (max-width: 960px) and (max-height: 600px) {
+  .attendance-controls { width: auto; }
+  .policy-panel.policy-expanded .policy-toggle { width: 30%; min-height: 56px; }
+  .policy-panel.policy-expanded form { width: calc(70% - 8px); }
 }

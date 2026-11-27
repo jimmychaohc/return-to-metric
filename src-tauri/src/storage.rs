@@ -380,8 +380,14 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     Ok(())
 }
 fn file_error(action: &str, path: &Path, error: impl std::fmt::Display) -> String {
-    format!("Could not {action} {}: {error}. Check file/directory permissions and free disk space. Move the application and its JSON files to a writable folder if needed; no fallback directory is used.", path.display())
+    let guidance = if cfg!(target_os = "ios") {
+        "The files remain inside this app's private storage; no fallback directory is used."
+    } else {
+        "Move the application and its JSON files to a writable folder if needed; no fallback directory is used."
+    };
+    format!("Could not {action} {}: {error}. Check file/directory permissions and free disk space. {guidance}", path.display())
 }
+#[cfg(not(target_os = "ios"))]
 fn directory_for_executable(executable: &Path, macos: bool) -> Result<PathBuf, String> {
     if macos {
         if let Some(bundle) = executable
@@ -399,6 +405,7 @@ fn directory_for_executable(executable: &Path, macos: bool) -> Result<PathBuf, S
         .map(Path::to_path_buf)
         .ok_or("Application executable has no parent directory.".into())
 }
+#[cfg(not(target_os = "ios"))]
 pub fn application_directory() -> Result<PathBuf, String> {
     if cfg!(debug_assertions) {
         return Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
