@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { DEFAULT_POLICY, dateKey, mergeYear, validatePolicy } from "./domain";
+import { DEFAULT_POLICY, dateKey, defaultStatus, mergeYear, statusForDate, validatePolicy } from "./domain";
 import type { Attendance, Policy, Status, YearData } from "./domain";
 
 export interface Bootstrap { directory: string; policy: Policy }
@@ -50,9 +50,9 @@ export class CalendarStore {
     return this.serialize(async () => {
       if (!this.loadedYears.has(date.getFullYear())) throw new Error("This year's data has not loaded; retry loading before editing.");
       const key = dateKey(date);
-      if ((this.attendance.get(key) ?? "not-in-office") === status) return;
+      if (statusForDate(date, this.attendance) === status) return;
       await this.backend.setDay(date.getFullYear(), date.getMonth() + 1, date.getDate(), status);
-      if (status === "not-in-office") this.attendance.delete(key);
+      if (status === defaultStatus(date)) this.attendance.delete(key);
       else this.attendance.set(key, status);
     });
   }

@@ -3,7 +3,6 @@
   color: #353f3b;
   background: #f6f5f0;
   font-synthesis: none;
-  --blue: #c5dce8;
   --orange: #eed4b2;
   --red: #e9c8c5;
   --line: #e3e5de;
@@ -56,11 +55,9 @@ input { width: 58px; background: transparent; border: 0; color: #3d473e; padding
 .state-selector input:checked { border-color: #476c59; }
 .state-selector input:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 7px; border: solid #354d3e; border-width: 0 2px 2px 0; transform: rotate(40deg); }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; flex-shrink: 0; }
-.in-office { background: var(--blue); }
-.plan-in-office { background: var(--orange); }
-.plan-not-in-office { background: var(--red); }
-.not-in-office { background: transparent; }
-.swatch.not-in-office { border: 1px solid #aab49f; }
+.in-office { background: transparent; }
+.plan-not-in-office { background: var(--orange); }
+.not-in-office { background: var(--red); }
 .calendar-help { color: #65725e; font-size: 11px; margin: 10px 0; }
 .calendar-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: #fcfcf9; scroll-padding-top: 56px; scrollbar-width: none; overscroll-behavior: contain; overflow-anchor: none; }
 .calendar-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
@@ -77,10 +74,9 @@ tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
 .month-start .month-gutter { border-top: 2px solid #c3cdb8; }
 .date-cell { width: 100%; height: 56px; border: 0; border-radius: 5px; text-align: left; padding: 10px 11px; font-size: 13px; font-variant-numeric: tabular-nums; display: flex; align-items: flex-start; position: relative; transition: box-shadow .12s; }
 .date-cell:hover { box-shadow: inset 0 0 0 2px #a3b09b; }
-.date-cell.in-office { color: #335b70; }
-.date-cell.plan-in-office { color: #78542b; }
-.date-cell.plan-not-in-office { color: #78413d; }
-.date-cell.not-in-office { color: #65725e; }
+.date-cell.in-office { color: #65725e; }
+.date-cell.plan-not-in-office { color: #78542b; }
+.date-cell.not-in-office { color: #78413d; }
 .current-day { box-shadow: inset 0 0 0 2px #627b69; font-weight: 700; }
 .current-day::after { content: ""; position: absolute; bottom: 9px; left: 11px; width: 5px; height: 5px; background: #627b69; border-radius: 50%; }
 td.weekly-stat { text-align: center; font-size: 19px; font-weight: 500; font-variant-numeric: tabular-nums; color: #65725e; border-right: 0; background: transparent; }

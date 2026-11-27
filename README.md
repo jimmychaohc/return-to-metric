@@ -10,18 +10,19 @@ The calendar automatically fits the desktop window; it is the sole scrolling are
 
 Only a bounded neighborhood of weeks is rendered: at least 64 rows, or the visible row count plus 48 overscan rows on taller windows. Scrolling near either edge loads all newly needed years and shifts that window, preserving the same visible week and pixel offset. Reads that finish after direction changes or **Today** are re-planned/discarded rather than moving the viewport to an old location. Failed history loads leave the existing window intact with an explicit retry. Saved attendance remains cached across rendered-window changes; pending saves and reads use the same serialized queue. Calendar/date support remains years 1–9999 with full rolling history; reaching those bounds reports an error rather than fabricating missing history.
 
-Choose one of the four checkbox-style state options above the calendar. They are a mutually exclusive, keyboard-operable radio group, with **In office** selected initially. Left-click/tap a date, or activate its button with Enter or Space, to apply that selected state:
+Choose one of the three checkbox-style state options above the calendar. They are a mutually exclusive, keyboard-operable radio group, with **In office** selected initially. Left-click/tap a date, or activate its button with Enter or Space, to apply that selected state:
 
 | State | Muted color | Counts toward office attendance |
 | --- | --- | --- |
-| Not in office (default) | Transparent | No |
-| In office | Blue | Yes |
-| Plan to be in office | Orange | Yes |
-| Plan to not be in office | Red | No |
+| In office | White/uncolored | Yes (including explicit weekends) |
+| Plan to not be in office | Muted orange | No |
+| Not in office | Muted red | No |
 
-Right-click a date to reset it to **Not in office**, regardless of the selected option; the date's context menu is suppressed. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
+**Every Monday–Friday defaults to white/In office; every Saturday–Sunday defaults to red/Not in office. These defaults apply to all dates, past and future**, including years with no attendance file. Historical statistics intentionally change: an omitted historical weekday now counts as attendance. White weekend overrides count too; orange never counts.
 
-For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count blue/orange days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing dates and weeks count as zero; the denominator never shrinks to the number of populated weeks.
+Right-click a date to restore its **weekday/weekend default**, regardless of the selected option; the date's context menu is suppressed and its stored exception is removed. Repeatedly applying the current state is a no-op, not a cycle or a redundant disk write. Arrow keys change the focused state selector's option using native radio-group behavior.
+
+For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count white/In office days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing records use the date-dependent defaults; a week without exceptions has five office days. The denominator never shrinks to the number of populated weeks. Failed or malformed file loads remain errors, not default-shaped successes.
 
 Policy controls let you change window weeks, lowest weeks dropped, and expected days/week. Window and dropped values must be integers with `window > 0` and `0 <= dropped < window`; targets may be fractional, from 0 to 7. The initial **3-day target is only an editable starting value**, not a claim about your company's policy. Apply commits settings only after all newly required history has loaded.
 
@@ -75,28 +76,50 @@ If Finder automation prevents DMG creation on macOS, `npm run tauri build -- --b
 
 For Linux application-adjacent writable storage, use the unbundled executable rather than a read-only AppImage mount. Keep the app and JSON files together when moving or upgrading it. On macOS, drag the app off its read-only installer image into a **writable folder** before running it. Gatekeeper may translocate an untrusted downloaded app; approve/move it normally before use and check the displayed path. Application-adjacent storage may also require moving an app out of a protected system install directory. There is **no silent fallback** to another directory.
 
-The footer shows the actual data directory. On first startup, a default `settings.json` is written there. Attendance files are created only for edited years; missing year files mean empty attendance. All years needed by visible complete weeks **and their full rolling history** are loaded, including year crossings and windows longer than a year.
+The footer shows the actual data directory. On first startup, a default `settings.json` is written there. Missing year files mean no exceptions (weekdays in office, weekends absent). Attendance files are created for edited years or migrated when a legacy year is loaded. All years needed by visible complete weeks **and their full rolling history** are loaded, including year crossings and windows longer than a year.
 
 ## JSON files
 
-Each `{year}.json` has a **root array of month objects** with explicit one-based month/day numbers. The writer emits all 12 months, ordered, with days ordered ascending. Empty months contain `[]`. The reader also accepts omitted months as empty. **Transparent days are omitted**, not stored as placeholders.
+Each current `{year}.json` is a **version 2 object containing a `months` array** with explicit one-based month/day numbers. The writer emits all 12 months, ordered, with days ordered ascending. Months without exceptions contain `[]`. The reader also accepts omitted months as having no exceptions.
 
-For example, `2026.json` can initially contain this sparse valid root array:
+**Only exceptions to each date's default are stored.** Red/orange weekdays and white/orange weekends are explicit records. White weekdays and red weekends are omitted. Resetting removes the record, so a red weekday absence cannot disappear as an ambiguous missing day.
+
+For example, this sparse valid `2026.json` records a white Saturday override and two weekday absences:
 
 ```json
-[
-  {
-    "month": 1,
-    "days": [
-      { "day": 5, "status": "in-office" },
-      { "day": 6, "status": "plan-in-office" },
-      { "day": 7, "status": "plan-not-in-office" }
-    ]
-  }
-]
+{
+  "version": 2,
+  "months": [
+    {
+      "month": 1,
+      "days": [
+        { "day": 3, "status": "in-office" },
+        { "day": 5, "status": "plan-not-in-office" },
+        { "day": 6, "status": "not-in-office" }
+      ]
+    }
+  ]
+}
 ```
 
-After a save it includes all 12 month objects. The only persisted status strings are `in-office`, `plan-in-office`, and `plan-not-in-office`. Omitted days mean `not-in-office`.
+The only current status strings are `in-office`, `plan-not-in-office`, and `not-in-office`. An unknown version or the removed `plan-in-office` string in a version 2 file is an error, never interpreted as orange absence.
+
+### Legacy migration and recovery
+
+Older year files used a root array with no version. On first load, the app validates the **whole** legacy year and maps explicit records:
+
+| Legacy status | Current meaning |
+| --- | --- |
+| `in-office` (blue) | White/In office |
+| `plan-in-office` (old orange) | White/In office |
+| `plan-not-in-office` (old red) | Orange/Plan not in office |
+| `not-in-office` (explicit record, if present) | Red/Not in office |
+
+Previously omitted dates receive the new weekday/weekend defaults. Explicit values equal to the new default become omitted exceptions; their original records remain recoverable in the backup. Explicit white weekends and red weekdays are retained as exceptions.
+
+Before atomically replacing `{year}.json` with version 2, the app preserves the **exact original bytes** in `{year}.legacy-v1.json` beside it. Existing backups are never overwritten: an identical backup permits retry after interrupted migration, while a differing backup blocks migration and asks you to preserve/resolve both files. Malformed data is never migrated or replaced. Backup/write permission failures remain visible, leaving the original unchanged. Reloading a migrated year does not migrate again or alter its backup.
+
+Migration is lazy per loaded year, including rolling-window history. Keep backups and `settings.json` with your year files when moving the app. **Do not use the older application on version 2 files**: it does not understand the new schema/defaults. To roll back deliberately, close the app, preserve the current version 2 file elsewhere, then restore the legacy backup under `{year}.json` before using the old app. New exceptions made after migration are not in the legacy backup.
 
 `settings.json` is separate:
 
@@ -108,7 +131,7 @@ After a save it includes all 12 month objects. The only persisted status strings
 }
 ```
 
-Unknown fields/statuses, duplicate months/days, invalid dates (including non-leap February 29), explicit transparent entries, malformed JSON, and invalid settings are errors. An unreadable or invalid source file is **not overwritten**. Repair it or move it aside and retry loading; restart after externally editing files already loaded in the calendar.
+Unknown fields/statuses/versions, duplicate months/days, invalid dates (including non-leap February 29), version 2 entries that repeat the date's default, malformed JSON, and invalid settings are errors. An unreadable or invalid source file is **not overwritten**. Repair it or move it aside and retry loading; restart after externally editing files already loaded in the calendar.
 
 ## Save behavior and recovery
 

@@ -1,6 +1,6 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, dateKey, isStatus, requiredYears, statPresentation } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, requiredYears, statPresentation, statusForDate } from "./domain";
 import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
 import {
@@ -48,12 +48,11 @@ app.innerHTML = `
         <fieldset class="state-selector" id="state-selector">
           <legend class="sr-only">Attendance state to apply</legend>
           <label><input type="radio" name="attendance-state" value="in-office" class="in-office" checked><span>In office</span></label>
-          <label><input type="radio" name="attendance-state" value="plan-in-office" class="plan-in-office"><span>Plan in</span></label>
-          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan out</span></label>
+          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan not in office</span></label>
           <label><input type="radio" name="attendance-state" value="not-in-office" class="not-in-office"><span>Not in office</span></label>
         </fieldset>
       </div>
-      <p class="calendar-help">Choose a state above · Left-click a date to apply · Right-click to reset · Scroll to any week. Blue and orange days count.</p>
+      <p class="calendar-help">White counts as in office · Past and future weekdays default white, weekends red · Left-click applies selection; right-click restores the date's default.</p>
       <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Infinite attendance calendar. Scroll up or down for other weeks; use arrow or Page Up and Page Down keys.">
         <table class="calendar"><caption class="sr-only">Sunday to Saturday calendar with a rolling office-days average for each week.</caption>
           <colgroup><col class="month-col"><col span="7" class="day-col"><col class="stats-col"></colgroup>
@@ -125,13 +124,13 @@ function renderCalendar(): void {
     row.append(gutter);
     week.forEach((date) => {
       const key = dateKey(date);
-      const status = store.attendance.get(key) ?? "not-in-office";
+      const status = statusForDate(date, store.attendance);
       const cell = document.createElement("td");
       const button = document.createElement("button");
       button.type = "button";
       button.className = `date-cell ${status}`;
       button.dataset.date = key;
-      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to apply ${STATUS_LABELS[selectedStatus]}; right-click to reset to Not in office.`);
+      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to apply ${STATUS_LABELS[selectedStatus]}; right-click to restore default: ${STATUS_LABELS[defaultStatus(date)]}.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
       button.textContent = String(date.getDate());
       if (key === dateKey(today)) {
@@ -141,7 +140,7 @@ function renderCalendar(): void {
       button.addEventListener("click", () => saveDate(date, selectedStatus));
       button.addEventListener("contextmenu", (event) => {
         event.preventDefault();
-        saveDate(date, "not-in-office");
+        saveDate(date, defaultStatus(date));
       });
       cell.append(button);
       row.append(cell);

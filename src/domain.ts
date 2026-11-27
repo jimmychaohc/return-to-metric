@@ -1,15 +1,12 @@
 export const STATES = [
-  "not-in-office",
   "in-office",
-  "plan-in-office",
   "plan-not-in-office",
+  "not-in-office",
 ] as const;
 export type Status = (typeof STATES)[number];
-export type SavedStatus = Exclude<Status, "not-in-office">;
 export const STATUS_LABELS: Record<Status, string> = {
   "not-in-office": "Not in office",
   "in-office": "In office",
-  "plan-in-office": "Plan to be in office",
   "plan-not-in-office": "Plan to not be in office",
 };
 export interface Policy {
@@ -20,19 +17,25 @@ export interface Policy {
 export const DEFAULT_POLICY: Policy = { windowWeeks: 12, droppedWeeks: 4, expectedDays: 3 };
 export interface MonthRecord {
   month: number;
-  days: { day: number; status: SavedStatus }[];
+  days: { day: number; status: Status }[];
 }
 export interface YearData {
   year: number;
   months: MonthRecord[];
 }
-export type Attendance = Map<string, SavedStatus>;
+export type Attendance = Map<string, Status>;
 
 export function isStatus(value: string): value is Status {
   return STATES.some((status) => status === value);
 }
 export function countsAsOffice(status: Status): boolean {
-  return status === "in-office" || status === "plan-in-office";
+  return status === "in-office";
+}
+export function defaultStatus(date: Date): Status {
+  return date.getDay() === 0 || date.getDay() === 6 ? "not-in-office" : "in-office";
+}
+export function statusForDate(date: Date, attendance: Attendance): Status {
+  return attendance.get(dateKey(date)) ?? defaultStatus(date);
 }
 export function validatePolicy(policy: Policy): void {
   if (!Number.isSafeInteger(policy.windowWeeks) || policy.windowWeeks < 1) {
@@ -96,7 +99,7 @@ export function mergeYear(attendance: Attendance, data: YearData): void {
 }
 export function weeklyCount(week: Date[], attendance: Attendance): number {
   return week.reduce((total, date) =>
-    total + Number(countsAsOffice(attendance.get(dateKey(date)) ?? "not-in-office")), 0);
+    total + Number(countsAsOffice(statusForDate(date, attendance))), 0);
 }
 export function rollingAverage(counts: number[], policy: Policy): number {
   validatePolicy(policy);
