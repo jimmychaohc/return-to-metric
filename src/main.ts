@@ -1,8 +1,9 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, requiredYears, statPresentation, statusForDate } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, localDate, requiredYears, statPresentation, statusForDate } from "./domain";
 import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
+import { installDateLongPress } from "./long-press";
 import {
   OVERSCAN_WEEKS, ROW_HEIGHT, anchoredScrollTop, centeredWindow, planShift, viewingYear, windowWeeks,
 } from "./viewport";
@@ -22,6 +23,7 @@ let retryAction: () => void = () => void initialize();
 let selectedStatus: Status = "in-office";
 let restoringDefaults = false;
 let closeListenerInstalled = false;
+let longPressInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
 
@@ -49,17 +51,17 @@ app.innerHTML = `
         <div class="year-nav"><h2 id="year-title" aria-live="polite"></h2><button id="today" type="button" class="today-button">Today</button><span id="week-loading" role="status"></span></div>
         <div class="attendance-controls"><fieldset class="state-selector" id="state-selector">
           <legend class="sr-only">Attendance state to apply</legend>
-          <label><input type="radio" name="attendance-state" value="in-office" class="in-office" checked><span>In office</span></label>
-          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office"><span>Plan not in office</span></label>
-          <label><input type="radio" name="attendance-state" value="not-in-office" class="not-in-office"><span>Not in office</span></label>
+          <label><input type="radio" name="attendance-state" value="in-office" class="in-office" aria-label="In office" checked><span class="state-full">In office</span><span class="state-short" aria-hidden="true">In</span></label>
+          <label><input type="radio" name="attendance-state" value="plan-not-in-office" class="plan-not-in-office" aria-label="Plan not in office"><span class="state-full">Plan not in office</span><span class="state-short" aria-hidden="true">Plan</span></label>
+          <label><input type="radio" name="attendance-state" value="not-in-office" class="not-in-office" aria-label="Not in office"><span class="state-full">Not in office</span><span class="state-short" aria-hidden="true">Out</span></label>
         </fieldset>
-        <button id="restore-defaults" class="restore-defaults" type="button" aria-pressed="false">Restore defaults</button></div>
+        <button id="restore-defaults" class="restore-defaults" type="button" aria-label="Restore defaults" aria-pressed="false"><span class="state-full">Restore defaults</span><span class="state-short" aria-hidden="true">Restore</span></button></div>
       </div>
       <p class="calendar-help"><span class="defaults-help">White weekdays, red weekends by default, past and future. </span><span id="edit-help">Tap/click applies selection; right-click or Restore defaults resets a date.</span></p>
       <div class="calendar-scroll" id="calendar-scroll" tabindex="0" aria-label="Infinite attendance calendar. Scroll up or down for other weeks; use arrow or Page Up and Page Down keys.">
         <table class="calendar"><caption class="sr-only">Sunday to Saturday calendar with a rolling office-days average for each week.</caption>
           <colgroup><col class="month-col"><col span="7" class="day-col"><col class="stats-col"></colgroup>
-          <thead><tr><th scope="col" class="month-heading">Month</th>${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((day) => `<th scope="col" aria-label="${day}"><span class="weekday-full">${day}</span><span class="weekday-short" aria-hidden="true">${day.slice(0, 3)}</span></th>`).join("")}<th scope="col" class="stats-heading">Office days<span>per week</span></th></tr></thead>
+          <thead><tr><th scope="col" class="month-heading" aria-label="Month"><span class="heading-full">Month</span></th>${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((day) => `<th scope="col" aria-label="${day}"><span class="weekday-full">${day}</span><span class="weekday-short" aria-hidden="true">${day.slice(0, 3)}</span></th>`).join("")}<th scope="col" class="stats-heading" aria-label="Office days per week"><span class="heading-full">Office days<span>per week</span></span><span class="heading-short" aria-hidden="true">~</span></th></tr></thead>
           <tbody id="calendar-body"></tbody>
         </table>
       </div>
@@ -134,7 +136,7 @@ function renderCalendar(): void {
       button.type = "button";
       button.className = `date-cell ${status}`;
       button.dataset.date = key;
-      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. ${restoringDefaults ? `Activate to restore default: ${STATUS_LABELS[defaultStatus(date)]}` : `Activate to apply ${STATUS_LABELS[selectedStatus]}`}; right-click to restore default: ${STATUS_LABELS[defaultStatus(date)]}.`);
+      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. ${restoringDefaults ? `Activate to restore default: ${STATUS_LABELS[defaultStatus(date)]}` : `Activate to apply ${STATUS_LABELS[selectedStatus]}`}; ${store.isIos ? "touch and hold" : "right-click"} to restore default: ${STATUS_LABELS[defaultStatus(date)]}.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
       button.textContent = String(date.getDate());
       if (key === dateKey(today)) {
@@ -144,7 +146,7 @@ function renderCalendar(): void {
       button.addEventListener("click", () => saveDate(date, restoringDefaults ? defaultStatus(date) : selectedStatus));
       button.addEventListener("contextmenu", (event) => {
         event.preventDefault();
-        saveDate(date, defaultStatus(date));
+        if (!store.isIos) saveDate(date, defaultStatus(date));
       });
       cell.append(button);
       row.append(cell);
@@ -328,6 +330,15 @@ async function initialize(): Promise<void> {
   updateControls();
   try {
     await store.initialize();
+    app.classList.toggle("ios", store.isIos);
+    if (store.isIos && !longPressInstalled) {
+      installDateLongPress(element("calendar-scroll"), (button) => {
+        const [year, month, day] = button.dataset.date!.split("-").map(Number);
+        const date = localDate(year, month, day);
+        saveDate(date, defaultStatus(date));
+      });
+      longPressInstalled = true;
+    }
     calendarWindow = centeredWindow(today, element("calendar-scroll").clientHeight);
     weeks = windowWeeks(calendarWindow);
     await store.ensureYears(requiredYears(weeks, store.policy));

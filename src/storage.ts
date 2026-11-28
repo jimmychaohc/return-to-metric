@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { DEFAULT_POLICY, dateKey, defaultStatus, mergeYear, statusForDate, validatePolicy } from "./domain";
 import type { Attendance, Policy, Status, YearData } from "./domain";
 
-export interface Bootstrap { directory: string; policy: Policy }
+export interface Bootstrap { directory: string; policy: Policy; isIos?: boolean }
 export interface Backend {
   bootstrap(): Promise<Bootstrap>;
   loadYears(years: number[]): Promise<YearData[]>;
@@ -19,6 +19,7 @@ export class CalendarStore {
   readonly attendance: Attendance = new Map();
   policy: Policy = { ...DEFAULT_POLICY };
   directory = "";
+  isIos = false;
   private loadedYears = new Set<number>();
   private queue: Promise<void> = Promise.resolve();
 
@@ -27,6 +28,7 @@ export class CalendarStore {
     const result = await this.backend.bootstrap();
     validatePolicy(result.policy);
     this.directory = result.directory;
+    this.isIos = result.isIos === true;
     this.policy = result.policy;
   }
   // Reads and writes share one queue. Rejections reach the caller without poisoning later operations.

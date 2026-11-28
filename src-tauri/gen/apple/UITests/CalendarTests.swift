@@ -17,6 +17,10 @@ final class CalendarTests: XCTestCase {
         app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Restore defaults")).firstMatch
     }
+    private func stateControl(_ name: String) -> XCUIElement {
+        app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
 
     private func expectStatus(_ status: String, on date: Date) {
         let prefix = "\(formatter.string(from: date)): \(status)."
@@ -37,7 +41,16 @@ final class CalendarTests: XCTestCase {
         dateButton(today).tap()
         expectStatus(defaultStatus, on: today)
 
-        app.webViews.staticTexts["Plan not in office"].firstMatch.tap()
+        stateControl("Plan not in office").tap()
+        dateButton(today).tap()
+        expectStatus("Plan to not be in office", on: today)
+        dateButton(today).press(forDuration: 0.8)
+        expectStatus(defaultStatus, on: today)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
+        expectStatus(defaultStatus, on: today)
+        stateControl("Plan not in office").tap()
         dateButton(today).tap()
         expectStatus("Plan to not be in office", on: today)
         app.terminate()
@@ -45,7 +58,7 @@ final class CalendarTests: XCTestCase {
         XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
         expectStatus("Plan to not be in office", on: today)
 
-        app.webViews.staticTexts["Not in office"].firstMatch.tap()
+        stateControl("Not in office").tap()
         dateButton(today).tap()
         expectStatus("Not in office", on: today)
         restoreDefaults.tap()
@@ -53,7 +66,7 @@ final class CalendarTests: XCTestCase {
         expectStatus(defaultStatus, on: today)
 
         let sunday = Calendar.current.date(byAdding: .day, value: 1 - weekday, to: today)!
-        app.webViews.staticTexts["In office"].firstMatch.tap()
+        stateControl("In office").tap()
         dateButton(sunday).tap()
         expectStatus("In office", on: sunday)
         app.terminate()
@@ -63,5 +76,29 @@ final class CalendarTests: XCTestCase {
         restoreDefaults.tap()
         dateButton(sunday).tap()
         expectStatus("Not in office", on: sunday)
+    }
+
+    func testCompactToolbarStaysOnOneRowInPortraitAndLandscape() {
+        app.launch()
+        XCTAssertTrue(dateButton(Date()).waitForExistence(timeout: 20))
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            // XCTest's application frame can stay portrait while web element coordinates rotate.
+            let screenWidth = orientation == .portrait
+                ? min(app.frame.width, app.frame.height) : max(app.frame.width, app.frame.height)
+            let controls = [app.webViews.buttons["Today"], restoreDefaults,
+                            stateControl("In office"),
+                            stateControl("Plan not in office"),
+                            stateControl("Not in office")]
+            for control in controls {
+                XCTAssertTrue(control.waitForExistence(timeout: 5))
+                XCTAssertLessThanOrEqual(control.frame.maxX, screenWidth)
+                XCTAssertGreaterThanOrEqual(control.frame.minX, 0)
+                XCTAssertLessThan(control.frame.minY, controls[0].frame.maxY)
+                XCTAssertGreaterThan(control.frame.maxY, controls[0].frame.minY)
+            }
+            XCTAssertFalse(app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Tap/click applies")).firstMatch.exists)
+        }
+        XCUIDevice.shared.orientation = .portrait
     }
 }
