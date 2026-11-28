@@ -73,6 +73,8 @@ thead .month-heading { font-size: 9px; color: #65725e; }
 .weekday-short { display: none; }
 .stats-heading { background: #e8ece1; }
 .stats-heading span { display: block; color: #65725e; font-size: 9px; margin-top: 4px; }
+.stats-heading > .heading-full { display: contents; font-size: inherit; margin: 0; }
+.state-short, .stats-heading > .heading-short { display: none; }
 tbody td { height: 66px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 4px; }
 tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
 .month-gutter { color: #65725e; vertical-align: top; padding: 13px 7px 0; font-size: 12px; font-weight: 550; border-bottom: 1px solid var(--line); background: #f4f5ef; }
@@ -164,3 +166,19 @@ td.weekly-stat.below-target { background: #f0ddda; color: #874c47; }
   .policy-panel.policy-expanded .policy-toggle { width: 30%; min-height: 56px; }
   .policy-panel.policy-expanded form { width: calc(70% - 8px); }
 }
+.ios .calendar-toolbar { flex-wrap: nowrap; gap: 5px; margin-bottom: 6px; }
+.ios .year-nav { gap: 3px; flex-shrink: 0; }
+.ios .year-nav h2 { font-size: 18px; margin: 0; }
+.ios .year-nav .today-button { margin-left: 0; padding: 0 5px; min-height: 44px; font-size: 10px; }
+.ios #week-loading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ios .attendance-controls { width: auto; flex: 1; justify-content: flex-end; flex-wrap: nowrap; gap: 5px; min-width: 0; }
+.ios .state-selector { flex-wrap: nowrap; gap: 5px; }
+.ios .state-selector label { min-height: 44px; gap: 3px; font-size: 10px; padding: 0; white-space: nowrap; }
+.ios .state-selector input { width: 15px; height: 15px; }
+.ios .state-full, .ios .heading-full { display: none; }
+.ios .state-short { display: inline; }
+.ios .restore-defaults { min-height: 44px; font-size: 10px; padding: 0 5px; white-space: nowrap; }
+.ios .calendar-help { display: none; }
+.ios .stats-heading > .heading-full { display: none; }
+.ios .stats-heading > .heading-short { display: inline; font-size: 14px; margin: 0; }
+.ios .date-cell { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }

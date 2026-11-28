@@ -98,6 +98,8 @@ impl Policy {
 pub struct Bootstrap {
     pub directory: String,
     pub policy: Policy,
+    #[serde(rename = "isIos")]
+    pub is_ios: bool,
 }
 pub struct Storage {
     directory: PathBuf,
@@ -118,6 +120,7 @@ impl Storage {
         Ok(Bootstrap {
             directory: self.directory.to_string_lossy().into_owned(),
             policy,
+            is_ios: cfg!(target_os = "ios"),
         })
     }
     fn year_path(&self, year: i32) -> Result<PathBuf, String> {

@@ -24,6 +24,8 @@ Right-click a date to restore its **weekday/weekend default**, regardless of the
 
 On phones, the same seven-day calendar fits without horizontal or outer scrolling, uses short weekday headings, respects safe areas, and keeps its header and footers visible. **Policy** expands the settings without navigating away. Portrait/landscape changes retain the visible week. The calendar remains the only scrolling area; no long-press gesture is required to reset a date.
 
+On **iOS only**, the year, Today, three state selectors and Restore button share one compact row, even on narrow phones. `In`, orange `Plan`, and red `Out` retain their full accessible state names. The instruction line is hidden; the month heading is visually empty and the statistics heading is `~`, with accessible names retained. Hold a date for 550 ms to restore its weekday/weekend default without enabling Restore mode. Releasing after a hold does not reapply the selected state. Moving more than 10 CSS pixels, scrolling, leaving the cell, cancellation or a second touch cancels a pending hold; short taps still apply the selected state. Desktop labels, instruction line and right-click interaction are unchanged.
+
 For each row, the default rolling window is **12 weeks total: that row plus its preceding 11 weeks**. Count white/In office days in each Sunday–Saturday week, drop the four lowest counts, sum the remaining eight counts, and divide by eight. Missing records use the date-dependent defaults; a week without exceptions has five office days. The denominator never shrinks to the number of populated weeks. Failed or malformed file loads remain errors, not default-shaped successes.
 
 Policy controls let you change window weeks, lowest weeks dropped, and expected days/week. Window and dropped values must be integers with `window > 0` and `0 <= dropped < window`; targets may be fractional, from 0 to 7. The initial **3-day target is only an editable starting value**, not a claim about your company's policy. Apply commits settings only after all newly required history has loaded.
@@ -105,7 +107,11 @@ export RUSTUP_HOME="$PWD/src-tauri/target/rustup"
 export RUSTUP_TOOLCHAIN=stable
 rustup toolchain install stable --profile minimal \
   --target aarch64-apple-ios,aarch64-apple-ios-sim
+export RUSTC="$(rustup which --toolchain stable rustc)"
+export PATH="$(dirname "$RUSTC"):$PATH"
 ```
+
+Use the matching Rustup `RUSTC` and toolchain `PATH` in **both** terminals below. If a Tauri options process was started with Homebrew Rust or a different environment, stop and restart that process with these exports; changing only the Xcode build terminal leaves the Rust build phase using stale CLI/toolchain options.
 
 Use `npm run tauri ios init -- --skip-targets-install` only if re-initializing the Apple target. Keep the checked-in `project.yml` customizations; `xcodegen generate --spec src-tauri/gen/apple/project.yml` regenerates the Xcode project from them.
 

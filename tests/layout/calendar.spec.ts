@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 // A test-only IPC fixture: layout runs in WebKit, while Rust tests cover real disk writes.
-async function openCalendar(page: Page) {
-  await page.addInitScript(() => {
+async function openCalendar(page: Page, isIos = false) {
+  await page.addInitScript((isIos) => {
     const days = new Map<string, string>();
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       value: {
@@ -14,6 +14,7 @@ async function openCalendar(page: Page) {
             return {
               directory: "/layout-test/attendance-data",
               policy: { windowWeeks: 12, droppedWeeks: 4, expectedDays: 3 },
+              isIos,
             };
           }
           if (command === "load_years") {
@@ -37,7 +38,7 @@ async function openCalendar(page: Page) {
         },
       },
     });
-  });
+  }, isIos);
   await page.goto("/");
   await expect(page.locator("#save-state")).toHaveText("All changes saved");
   await expect(page.locator("#calendar-body tr")).toHaveCount(64);
@@ -220,12 +221,24 @@ test.describe("touch-sized calendar", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 667 } });
 
   test("fits narrow portrait and landscape screens with accessible policy disclosure and no horizontal or outer scroll", async ({ page }, testInfo) => {
-    await openCalendar(page);
+    await openCalendar(page, true);
     const initialWeek = await page.locator("#calendar-body tr").nth(24).getAttribute("data-week");
     for (const size of [{ width: 320, height: 568 }, { width: 375, height: 667 }, { width: 393, height: 852 }, { width: 852, height: 393 }]) {
       await page.setViewportSize(size);
       await expect(page.locator("#policy-form")).toBeHidden();
       await expect(page.locator(".weekday-short").first()).toBeVisible();
+      await expect(page.locator(".calendar-help")).toBeHidden();
+      expect(await page.getByRole("columnheader", { name: "Office days per week" }).innerText()).toBe("~");
+      expect(await page.getByRole("columnheader", { name: "Month", exact: true }).innerText()).toBe("");
+      await expect(page.locator(".heading-short")).toBeVisible();
+      await expect(page.locator(".month-heading .heading-full")).toBeHidden();
+      const controls = await page.locator("#year-title, #today, .state-selector label, #restore-defaults").evaluateAll((controls) =>
+        controls.map((control) => {
+          const rect = control.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, right: rect.right };
+        }));
+      expect(Math.max(...controls.map((c) => c.top))).toBeLessThan(Math.min(...controls.map((c) => c.bottom)));
+      expect(Math.max(...controls.map((c) => c.right))).toBeLessThanOrEqual(size.width);
       for (const expanded of [false, true]) {
         if (expanded) await page.locator("#policy-toggle").tap();
         await expect(page.locator("#policy-toggle")).toHaveAttribute("aria-expanded", String(expanded));
@@ -252,7 +265,7 @@ test.describe("touch-sized calendar", () => {
   });
 
   test("uses taps to apply absences and restore date defaults, including when reselecting an already checked state", async ({ page }) => {
-    await openCalendar(page);
+    await openCalendar(page, true);
     const cells = page.locator("#calendar-body tr").nth(24).locator(".date-cell");
     await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
     await cells.nth(0).tap();
@@ -271,5 +284,28 @@ test.describe("touch-sized calendar", () => {
     await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
     await waitForAnchor(page, 52);
     await expect(page.locator("#calendar-body tr")).toHaveCount(64);
+  });
+
+  test("long press resets once, consumes the release click, and movement or scrolling cancels a hold", async ({ page }) => {
+    await openCalendar(page, true);
+    const date = page.locator("#calendar-body tr").nth(24).locator(".date-cell").nth(1);
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    await date.tap();
+    await expect(date).toHaveClass(/plan-not-in-office/);
+    const touch = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 50, clientY: 50 };
+    await date.dispatchEvent("pointerdown", touch);
+    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+    await date.dispatchEvent("pointerup", touch);
+    await date.dispatchEvent("click", { detail: 1 });
+    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+    await date.tap();
+    await expect(date).toHaveClass(/plan-not-in-office/);
+    for (const cancellation of ["pointermove", "pointercancel", "pointerout", "scroll"]) {
+      await date.dispatchEvent("pointerdown", touch);
+      if (cancellation === "scroll") await page.locator("#calendar-scroll").dispatchEvent("scroll");
+      else await date.dispatchEvent(cancellation, { ...touch, clientX: 65 });
+      await page.waitForTimeout(600);
+      await expect(date).toHaveClass(/plan-not-in-office/);
+    }
   });
 });
