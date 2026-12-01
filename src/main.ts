@@ -346,6 +346,10 @@ async function initialize(): Promise<void> {
   try {
     await store.initialize();
     app.classList.toggle("ios", store.isIos);
+    if (store.isIos) {
+      document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content =
+        "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+    }
     calendarWindow = centeredWindow(today, element("calendar-scroll").clientHeight);
     weeks = windowWeeks(calendarWindow);
     await store.ensureYears(requiredYears(weeks, store.policy));

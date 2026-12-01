@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 async function launch(failBootstrap = false, isIos = false) {
   vi.resetModules();
+  document.head.innerHTML = '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">';
   document.body.innerHTML = '<div id="app"></div>';
   Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
   mocks.close.mockReset().mockResolvedValue(() => undefined);
@@ -39,6 +40,13 @@ afterEach(() => {
 });
 
 describe("calendar interface", () => {
+  it.each([false, true])("limits page zoom only on iOS (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
+    const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content;
+    expect(viewport.includes("user-scalable=no")).toBe(isIos);
+    expect(viewport.includes("maximum-scale=1")).toBe(isIos);
+    expect(viewport.includes("minimum-scale=1")).toBe(isIos);
+  });
   it("renders complete weeks, sticky weekday headings, month labels, and target warnings", async () => {
     await launch();
     expect([...document.querySelectorAll("thead th")].slice(1, 8).map((th) => th.getAttribute("aria-label"))).toEqual([

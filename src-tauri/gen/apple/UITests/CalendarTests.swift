@@ -29,6 +29,41 @@ final class CalendarTests: XCTestCase {
         waitForExpectations(timeout: 15)
     }
 
+    func testPageZoomStaysFixedDuringPinchesDoubleTapsAndPolicyFocus() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(dateButton(Date()).waitForExistence(timeout: 20))
+        let webview = app.webViews.firstMatch
+        let height = dateButton(Date()).frame.height
+        XCTAssertGreaterThan(height, 40)
+        func expectUnscaled() {
+            XCTAssertEqual(dateButton(Date()).frame.height, height, accuracy: 1)
+            XCTAssertLessThanOrEqual(app.webViews.buttons["Today"].frame.maxX, app.frame.width)
+        }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            webview.pinch(withScale: 2, velocity: 1)
+            expectUnscaled()
+            webview.pinch(withScale: 0.5, velocity: -1)
+            expectUnscaled()
+            app.webViews.staticTexts.matching(NSPredicate(format: "label == %@", String(Calendar.current.component(.year, from: Date())))).firstMatch.doubleTap()
+            expectUnscaled()
+            let policy = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Policy:'")).firstMatch
+            policy.tap()
+            for label in ["Rolling window in weeks", "Lowest weeks to drop", "Expected office days per week"] {
+                let input = app.webViews.textFields[label]
+                XCTAssertTrue(input.waitForExistence(timeout: 5))
+                input.tap()
+                expectUnscaled()
+            }
+            policy.tap()
+            app.webViews.buttons["Today"].tap()
+            expectUnscaled()
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
     func testSustainedScrollingDoesNotJumpYearsAtWindowEdges() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

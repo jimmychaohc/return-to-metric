@@ -320,4 +320,20 @@ test.describe("touch-sized calendar", () => {
     await date.tap();
     await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
   });
+
+  test("keeps iOS page scale at one on double taps and policy input focus", async ({ page }) => {
+    await openCalendar(page, true);
+    const scale = () => page.evaluate(() => window.visualViewport!.scale);
+    expect(await scale()).toBe(1);
+    await page.locator("#year-title").dblclick();
+    expect(await scale()).toBe(1);
+    await page.locator("#policy-toggle").tap();
+    for (const id of ["window", "dropped", "target"]) {
+      const input = page.locator(`#${id}`);
+      expect(await input.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
+      await input.tap();
+      expect(await scale()).toBe(1);
+    }
+    expect(await page.locator("#app").evaluate((app) => getComputedStyle(app).touchAction)).toBe("pan-x pan-y");
+  });
 });
