@@ -48,14 +48,16 @@ export class CalendarStore {
       }
     });
   }
-  setStatus(date: Date, status: Status): Promise<void> {
+  setStatus(date: Date, status: Status, toggleToDefault = false): Promise<void> {
     return this.serialize(async () => {
       if (!this.loadedYears.has(date.getFullYear())) throw new Error("This year's data has not loaded; retry loading before editing.");
       const key = dateKey(date);
-      if (statusForDate(date, this.attendance) === status) return;
-      await this.backend.setDay(date.getFullYear(), date.getMonth() + 1, date.getDate(), status);
-      if (status === defaultStatus(date)) this.attendance.delete(key);
-      else this.attendance.set(key, status);
+      const current = statusForDate(date, this.attendance);
+      const next = toggleToDefault && current === status ? defaultStatus(date) : status;
+      if (current === next) return;
+      await this.backend.setDay(date.getFullYear(), date.getMonth() + 1, date.getDate(), next);
+      if (next === defaultStatus(date)) this.attendance.delete(key);
+      else this.attendance.set(key, next);
     });
   }
   setPolicy(policy: Policy, neededYears: number[]): Promise<void> {

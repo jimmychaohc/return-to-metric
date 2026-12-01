@@ -1,9 +1,8 @@
 import "./style.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, localDate, requiredYears, statPresentation, statusForDate } from "./domain";
+import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, requiredYears, statPresentation, statusForDate } from "./domain";
 import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
-import { installDateLongPress } from "./long-press";
 import {
   OVERSCAN_WEEKS, ROW_HEIGHT, anchoredScrollTop, centeredWindow, planShift, viewingYear, windowWeeks,
 } from "./viewport";
@@ -23,7 +22,6 @@ let retryAction: () => void = () => void initialize();
 let selectedStatus: Status = "in-office";
 let restoringDefaults = false;
 let closeListenerInstalled = false;
-let longPressInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
 
@@ -103,10 +101,10 @@ function showPolicy(): void {
   element<HTMLInputElement>("target").value = String(store.policy.expectedDays);
   element("policy-toggle").textContent = `Policy: ${store.policy.windowWeeks} weeks, drop ${store.policy.droppedWeeks}, target ${store.policy.expectedDays}`;
 }
-function saveDate(date: Date, status: Status): void {
+function saveDate(date: Date, status: Status, toggleToDefault = false): void {
   pending++;
   updateSaveState();
-  void store.setStatus(date, status).then(renderCalendar).catch((error: unknown) => showError(error)).finally(() => {
+  void store.setStatus(date, status, toggleToDefault).then(renderCalendar).catch((error: unknown) => showError(error)).finally(() => {
     pending--;
     updateSaveState();
   });
@@ -136,14 +134,16 @@ function renderCalendar(): void {
       button.type = "button";
       button.className = `date-cell ${status}`;
       button.dataset.date = key;
-      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. ${restoringDefaults ? `Activate to restore default: ${STATUS_LABELS[defaultStatus(date)]}` : `Activate to apply ${STATUS_LABELS[selectedStatus]}`}; ${store.isIos ? "touch and hold" : "right-click"} to restore default: ${STATUS_LABELS[defaultStatus(date)]}.`);
+      const reset = restoringDefaults || (store.isIos && status === selectedStatus);
+      const action = reset ? `restore default: ${STATUS_LABELS[defaultStatus(date)]}` : `apply ${STATUS_LABELS[selectedStatus]}`;
+      button.setAttribute("aria-label", `${longDate.format(date)}: ${STATUS_LABELS[status]}. Activate to ${action}${store.isIos ? "" : `; right-click to restore default: ${STATUS_LABELS[defaultStatus(date)]}`}.`);
       button.title = `${longDate.format(date)} · ${STATUS_LABELS[status]}`;
       button.textContent = String(date.getDate());
       if (key === dateKey(today)) {
         button.classList.add("current-day");
         button.setAttribute("aria-current", "date");
       }
-      button.addEventListener("click", () => saveDate(date, restoringDefaults ? defaultStatus(date) : selectedStatus));
+      button.addEventListener("click", () => saveDate(date, restoringDefaults ? defaultStatus(date) : selectedStatus, store.isIos && !restoringDefaults));
       button.addEventListener("contextmenu", (event) => {
         event.preventDefault();
         if (!store.isIos) saveDate(date, defaultStatus(date));
@@ -346,14 +346,6 @@ async function initialize(): Promise<void> {
   try {
     await store.initialize();
     app.classList.toggle("ios", store.isIos);
-    if (store.isIos && !longPressInstalled) {
-      installDateLongPress(element("calendar-scroll"), (button) => {
-        const [year, month, day] = button.dataset.date!.split("-").map(Number);
-        const date = localDate(year, month, day);
-        saveDate(date, defaultStatus(date));
-      });
-      longPressInstalled = true;
-    }
     calendarWindow = centeredWindow(today, element("calendar-scroll").clientHeight);
     weeks = windowWeeks(calendarWindow);
     await store.ensureYears(requiredYears(weeks, store.policy));

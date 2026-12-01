@@ -146,8 +146,8 @@ describe("calendar interface", () => {
     button.click();
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
-  it("captures the selected state at click time while the selector changes during a pending save", async () => {
-    await launch();
+  it.each([false, true])("captures the selected state at click time while the selector changes during a pending save (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
     let release!: () => void;
     mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
@@ -157,6 +157,47 @@ describe("calendar interface", () => {
     release();
     await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
     expect(document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.checked).toBe(true);
+  });
+  it("toggles rapid iOS activations but keeps Restore mode explicitly idempotent", async () => {
+    await launch(false, true);
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    const keys = [...document.querySelectorAll<HTMLButtonElement>(".date-cell")].slice(0, 2).map((button) => button.dataset.date!);
+    for (const [index, key] of keys.entries()) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+      button.click();
+      button.click();
+      await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+      const state = index === 0 ? "not-in-office" : "in-office";
+      expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains(state)).toBe(true);
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day").slice(-2).map(([, args]) => args.status))
+        .toEqual(["plan-not-in-office", state]);
+      document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+      await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
+    }
+    document.getElementById("restore-defaults")!.click();
+    for (const key of keys) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+      button.click();
+      button.click();
+    }
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(8);
+    expect(document.getElementById("restore-defaults")!.getAttribute("aria-pressed")).toBe("true");
+  });
+  it("does not reset iOS dates while a touch is held", async () => {
+    await launch(false, true);
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+    const touch = new Event("pointerdown", { bubbles: true });
+    Object.assign(touch, { pointerType: "touch", isPrimary: true, pointerId: 1, clientX: 20, clientY: 20 });
+    button.dispatchEvent(touch);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(button.classList.contains("plan-not-in-office")).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(1);
+    button.dispatchEvent(new Event("pointercancel", { bubbles: true }));
   });
   it("recalculates on policy changes and leaves equal-target cells uncolored", async () => {
     await launch();

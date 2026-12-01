@@ -116,4 +116,51 @@ describe("serialized native persistence bridge", () => {
       expect(store.attendance.size).toBe(0);
     }
   });
+  it.each([localDate(2026, 1, 1), localDate(2026, 1, 3)])("toggles each selection back to the date default without writing unchanged defaults (%s)", async (date) => {
+    const { backend, store } = fixture();
+    await store.ensureYears([2026]);
+    for (const selected of ["in-office", "plan-not-in-office", "not-in-office"] as const) {
+      vi.mocked(backend.setDay).mockClear();
+      await store.setStatus(date, selected, true);
+      expect(statusForDate(date, store.attendance)).toBe(selected);
+      await store.setStatus(date, selected, true);
+      expect(statusForDate(date, store.attendance)).toBe(defaultStatus(date));
+      expect(store.attendance.size).toBe(0);
+      expect(vi.mocked(backend.setDay).mock.calls.map((call) => call[3]))
+        .toEqual(selected === defaultStatus(date) ? [] : [selected, defaultStatus(date)]);
+    }
+  });
+  it("evaluates rapid toggles and changed selections inside the queue after acknowledged writes", async () => {
+    const { backend, store } = fixture();
+    const date = localDate(2026, 1, 1);
+    await store.ensureYears([2026]);
+    let release!: () => void;
+    vi.mocked(backend.setDay).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const saves = [
+      store.setStatus(date, "plan-not-in-office", true),
+      store.setStatus(date, "plan-not-in-office", true),
+      store.setStatus(date, "not-in-office", true),
+      store.setStatus(date, "plan-not-in-office", true),
+      store.setStatus(date, "plan-not-in-office", true),
+    ];
+    await vi.waitFor(() => expect(backend.setDay).toHaveBeenCalledOnce());
+    expect(store.attendance.size).toBe(0);
+    release();
+    await Promise.all(saves);
+    expect(vi.mocked(backend.setDay).mock.calls.map((call) => call[3])).toEqual([
+      "plan-not-in-office", "in-office", "not-in-office", "plan-not-in-office", "in-office",
+    ]);
+    expect(store.attendance.size).toBe(0);
+  });
+  it("keeps a failed toggle unapplied and computes a later reset from the last acknowledged state", async () => {
+    const { backend, store } = fixture();
+    const date = localDate(2026, 1, 1);
+    await store.ensureYears([2026]);
+    await store.setStatus(date, "plan-not-in-office", true);
+    vi.mocked(backend.setDay).mockRejectedValueOnce(new Error("disk full"));
+    await expect(store.setStatus(date, "plan-not-in-office", true)).rejects.toThrow("disk full");
+    expect(statusForDate(date, store.attendance)).toBe("plan-not-in-office");
+    await store.setStatus(date, "plan-not-in-office", true);
+    expect(store.attendance.size).toBe(0);
+  });
 });

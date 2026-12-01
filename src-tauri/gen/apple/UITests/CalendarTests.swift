@@ -58,6 +58,7 @@ final class CalendarTests: XCTestCase {
         var previous = firstVisibleDate()
         var earliest = previous
         var latest = previous
+        stateControl("Plan not in office").tap()
         for direction in Array(repeating: true, count: 12) + Array(repeating: false, count: 24) + Array(repeating: true, count: 12) {
             if direction { start.press(forDuration: 0.05, thenDragTo: end) }
             else { end.press(forDuration: 0.05, thenDragTo: start) }
@@ -78,53 +79,69 @@ final class CalendarTests: XCTestCase {
         XCTAssertLessThan(abs(Calendar.current.dateComponents([.day], from: previous, to: afterReversals).day!), 100)
         calendar.buttons["Today"].tap()
         XCTAssertTrue(dateButton(Date()).isHittable)
+        XCTAssertEqual(calendar.buttons.matching(NSPredicate(format: "label CONTAINS ': Plan to not be in office.'")).count, 0,
+                       "Scrolling must not activate a date")
     }
 
-    func testNativeSavesSurviveRelaunchAndTouchResetRestoresDateDefaults() {
+    func testNativeTapAgainResetsWeekdaysAndWeekendsAndPersistsAcrossRelaunch() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let today = Date()
         let weekday = Calendar.current.component(.weekday, from: today)
-        let defaultStatus = weekday == 1 || weekday == 7 ? "Not in office" : "In office"
-        app.launch()
-        XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
-        restoreDefaults.tap()
-        dateButton(today).tap()
-        expectStatus(defaultStatus, on: today)
-
-        stateControl("Plan not in office").tap()
-        dateButton(today).tap()
-        expectStatus("Plan to not be in office", on: today)
-        dateButton(today).press(forDuration: 0.8)
-        expectStatus(defaultStatus, on: today)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
-        expectStatus(defaultStatus, on: today)
-        stateControl("Plan not in office").tap()
-        dateButton(today).tap()
-        expectStatus("Plan to not be in office", on: today)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
-        expectStatus("Plan to not be in office", on: today)
-
-        stateControl("Not in office").tap()
-        dateButton(today).tap()
-        expectStatus("Not in office", on: today)
-        restoreDefaults.tap()
-        dateButton(today).tap()
-        expectStatus(defaultStatus, on: today)
-
         let sunday = Calendar.current.date(byAdding: .day, value: 1 - weekday, to: today)!
+        let monday = Calendar.current.date(byAdding: .day, value: 1, to: sunday)!
+        app.launch()
+        XCTAssertTrue(dateButton(today).waitForExistence(timeout: 20))
+        restoreDefaults.tap()
+        dateButton(sunday).tap()
+        dateButton(monday).tap()
+
+        for (date, defaultState) in [(sunday, "Not in office"), (monday, "In office")] {
+            stateControl("Plan not in office").tap()
+            dateButton(date).tap()
+            expectStatus("Plan to not be in office", on: date)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(dateButton(date).waitForExistence(timeout: 20))
+            expectStatus("Plan to not be in office", on: date)
+            stateControl("Plan not in office").tap()
+            dateButton(date).tap()
+            expectStatus(defaultState, on: date)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(dateButton(date).waitForExistence(timeout: 20))
+            expectStatus(defaultState, on: date)
+        }
+
+        stateControl("Plan not in office").tap()
+        dateButton(monday).tap()
+        expectStatus("Plan to not be in office", on: monday)
+        stateControl("Not in office").tap()
+        dateButton(monday).tap()
+        expectStatus("Not in office", on: monday)
+        dateButton(monday).tap()
+        expectStatus("In office", on: monday)
+
         stateControl("In office").tap()
+        dateButton(monday).tap()
+        dateButton(monday).tap()
+        expectStatus("In office", on: monday)
         dateButton(sunday).tap()
         expectStatus("In office", on: sunday)
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(dateButton(sunday).waitForExistence(timeout: 20))
-        expectStatus("In office", on: sunday)
+        dateButton(sunday).tap()
+        expectStatus("Not in office", on: sunday)
+
+        stateControl("Plan not in office").tap()
+        dateButton(monday).tap()
+        expectStatus("Plan to not be in office", on: monday)
+        stateControl("Not in office").tap()
+        dateButton(monday).press(forDuration: 0.8)
+        XCTAssertFalse(dateButton(monday).label.hasPrefix("\(formatter.string(from: monday)): In office."),
+                       "Holding must not restore the default")
         restoreDefaults.tap()
+        dateButton(monday).tap()
+        dateButton(monday).tap()
+        expectStatus("In office", on: monday)
         dateButton(sunday).tap()
         expectStatus("Not in office", on: sunday)
     }
