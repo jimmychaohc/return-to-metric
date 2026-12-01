@@ -173,6 +173,23 @@ function renderCalendar(): void {
 function updateViewingYear(): void {
   element("year-title").textContent = String(viewingYear(calendarWindow, element("calendar-scroll").scrollTop));
 }
+function renderCalendarAt(scrollTop: number): void {
+  const scroll = element("calendar-scroll");
+  const overflow = scroll.style.overflow;
+  if (store.isIos) {
+    // Retire WebKit's momentum scrolling node before rebasing its coordinates.
+    // Otherwise it replays the old offset and repeatedly shifts the date window.
+    scroll.style.overflow = "hidden";
+    void scroll.offsetHeight;
+  }
+  try {
+    renderCalendar();
+    scroll.scrollTop = scrollTop;
+    updateViewingYear();
+  } finally {
+    if (store.isIos) scroll.style.overflow = overflow;
+  }
+}
 function sameShift(left: ReturnType<typeof planShift>, right: ReturnType<typeof planShift>): boolean {
   return left?.window.start.getTime() === right?.window.start.getTime() && left?.window.count === right?.window.count;
 }
@@ -194,9 +211,7 @@ async function extendCalendar(): Promise<void> {
     const nextScrollTop = anchoredScrollTop(scroll.scrollTop, shift.deltaWeeks);
     calendarWindow = shift.window;
     weeks = nextWeeks;
-    renderCalendar();
-    scroll.scrollTop = nextScrollTop;
-    updateViewingYear();
+    renderCalendarAt(nextScrollTop);
   } catch (error) {
     if (request !== generation) return;
     loadFailed = true;
@@ -226,7 +241,7 @@ async function returnToday(): Promise<void> {
     if (request !== generation) return;
     calendarWindow = nextWindow;
     weeks = nextWeeks;
-    renderCalendar();
+    renderCalendarAt(OVERSCAN_WEEKS * ROW_HEIGHT);
     focusToday();
   } catch (error) {
     if (request === generation) showError(error, () => void returnToday());

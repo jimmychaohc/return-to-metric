@@ -29,6 +29,57 @@ final class CalendarTests: XCTestCase {
         waitForExpectations(timeout: 15)
     }
 
+    func testSustainedScrollingDoesNotJumpYearsAtWindowEdges() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(dateButton(Date()).waitForExistence(timeout: 20))
+        let calendar = app.webViews
+        let minimumY = calendar.buttons["Today"].frame.maxY + 72
+        func firstVisibleDate() -> Date {
+            let dates = calendar.buttons.matching(NSPredicate(format: "label CONTAINS 'Activate to'"))
+            let count = dates.count
+            XCTAssertEqual(count, 64 * 7)
+            var low = 0
+            var high = count / 7
+            while low < high {
+                let middle = (low + high) / 2
+                if dates.element(boundBy: middle * 7).frame.minY < minimumY {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            let label = dates.element(boundBy: low * 7).label
+            return formatter.date(from: String(label.prefix(while: { $0 != ":" })))!
+        }
+        let start = calendar.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let end = calendar.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        var previous = firstVisibleDate()
+        var earliest = previous
+        var latest = previous
+        for direction in Array(repeating: true, count: 12) + Array(repeating: false, count: 24) + Array(repeating: true, count: 12) {
+            if direction { start.press(forDuration: 0.05, thenDragTo: end) }
+            else { end.press(forDuration: 0.05, thenDragTo: start) }
+            let next = firstVisibleDate()
+            let days = Calendar.current.dateComponents([.day], from: previous, to: next).day!
+            XCTAssertLessThan(abs(days), 100, "Unexpected calendar jump from \(previous) to \(next)")
+            XCTAssertGreaterThanOrEqual(direction ? days : -days, -7, "Calendar moved against the gesture")
+            earliest = min(earliest, next)
+            latest = max(latest, next)
+            previous = next
+        }
+        XCTAssertGreaterThan(Calendar.current.dateComponents([.day], from: earliest, to: latest).day!, 365)
+        for _ in 0..<4 {
+            start.press(forDuration: 0.05, thenDragTo: end)
+            end.press(forDuration: 0.05, thenDragTo: start)
+        }
+        let afterReversals = firstVisibleDate()
+        XCTAssertLessThan(abs(Calendar.current.dateComponents([.day], from: previous, to: afterReversals).day!), 100)
+        calendar.buttons["Today"].tap()
+        XCTAssertTrue(dateButton(Date()).isHittable)
+    }
+
     func testNativeSavesSurviveRelaunchAndTouchResetRestoresDateDefaults() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

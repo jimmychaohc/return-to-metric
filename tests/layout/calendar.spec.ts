@@ -90,21 +90,23 @@ test("fits the window at native supported sizes with sticky header, visible foot
   }
 });
 
-test("scrolls smoothly in both directions with bounded rows and exact fractional anchoring", async ({ page }) => {
-  await openCalendar(page);
-  for (let step = 0; step < 8; step++) {
-    const week = await waitForAnchor(page, 52);
-    await expect(page.locator("#calendar-body tr")).toHaveCount(64);
-    await expect(page.locator("#year-title")).toHaveText(week.slice(0, 4));
-  }
-  for (let step = 0; step < 8; step++) await waitForAnchor(page, 2);
-  await page.locator("#today").click();
-  await expect(page.locator('[aria-current="date"]')).toBeVisible();
-  await page.locator("#calendar-scroll").focus();
-  const before = await page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop);
-  await page.keyboard.press("PageDown");
-  await expect.poll(() => page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop)).toBeGreaterThan(before);
-});
+for (const isIos of [false, true]) {
+  test(`preserves bounded rows and fractional anchoring in both directions (${isIos ? "iOS" : "desktop"})`, async ({ page }) => {
+    await openCalendar(page, isIos);
+    for (let step = 0; step < 8; step++) {
+      const week = await waitForAnchor(page, 52);
+      await expect(page.locator("#calendar-body tr")).toHaveCount(64);
+      await expect(page.locator("#year-title")).toHaveText(week.slice(0, 4));
+    }
+    for (let step = 0; step < 8; step++) await waitForAnchor(page, 2);
+    await page.locator("#today").click();
+    await expect(page.locator('[aria-current="date"]')).toBeVisible();
+    await page.locator("#calendar-scroll").focus();
+    const before = await page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop);
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop)).toBeGreaterThan(before);
+  });
+}
 
 test("uses the Sunday year across New Year and preserves edited dates after offloading their rows", async ({ page }) => {
   await openCalendar(page);

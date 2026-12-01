@@ -8,6 +8,8 @@ The calendar scrolls continuously in both directions through complete Sunday–S
 
 The calendar automatically fits the desktop window; it is the sole scrolling area, and its scrollbar is hidden. Use a mouse wheel, trackpad, or focus the calendar and use arrow/Page Up/Page Down keys. Policy controls and both footers remain visible when the window resizes (minimum desktop window: 780 × 700). There is no draggable divider.
 
+On iOS, a rendered-window handoff ends the current momentum animation before repositioning the bounded date rows. This prevents WebKit from replaying an obsolete scroll offset and cascading into distant years. The visible week and fractional row offset stay anchored; the next swipe continues normally.
+
 Only a bounded neighborhood of weeks is rendered: at least 64 rows, or the visible row count plus 48 overscan rows on taller windows. Scrolling near either edge loads all newly needed years and shifts that window, preserving the same visible week and pixel offset. Reads that finish after direction changes or **Today** are re-planned/discarded rather than moving the viewport to an old location. Failed history loads leave the existing window intact with an explicit retry. Saved attendance remains cached across rendered-window changes; pending saves and reads use the same serialized queue. Calendar/date support remains years 1–9999 with full rolling history; reaching those bounds reports an error rather than fabricating missing history.
 
 Choose one of the three checkbox-style state options above the calendar. They are a mutually exclusive, keyboard-operable radio group, with **In office** selected initially. Left-click/tap a date, or activate its button with Enter or Space, to apply that selected state:

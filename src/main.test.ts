@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onCloseRequested: mocks.close }),
 }));
 
-async function launch(failBootstrap = false) {
+async function launch(failBootstrap = false, isIos = false) {
   vi.resetModules();
   document.body.innerHTML = '<div id="app"></div>';
   Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
@@ -24,7 +24,7 @@ async function launch(failBootstrap = false) {
   mocks.invoke.mockImplementation(async (command: string, args?: { years: number[] }) => {
     if (command === "bootstrap") {
       if (failBootstrap) throw new Error("Invalid settings.json; file not changed");
-      return { directory: "/test/attendance-data", policy: { ...DEFAULT_POLICY } };
+      return { directory: "/test/attendance-data", policy: { ...DEFAULT_POLICY }, isIos };
     }
     if (command === "load_years") return args!.years.map((year) => ({ year, months: [] }));
     return undefined;
@@ -166,8 +166,8 @@ describe("calendar interface", () => {
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_policy", { policy: { ...DEFAULT_POLICY, expectedDays: 0 } }));
     await vi.waitFor(() => expect(document.querySelectorAll(".weekly-stat.below-target")).toHaveLength(0));
   });
-  it("updates the heading on scroll, keeps a bounded window, and returns to Today", async () => {
-    await launch();
+  it.each([false, true])("updates the heading on scroll, keeps a bounded window, and returns to Today (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
     const scroll = document.getElementById("calendar-scroll")!;
     for (let step = 0; step < 4; step++) {
       scroll.scrollTop = 52 * ROW_HEIGHT + 9;
