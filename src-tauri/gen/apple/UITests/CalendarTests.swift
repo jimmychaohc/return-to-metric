@@ -29,6 +29,67 @@ final class CalendarTests: XCTestCase {
         waitForExpectations(timeout: 15)
     }
 
+    func testHeldDragsAcrossHandoffsDoNotActivateDates() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(dateButton(Date()).waitForExistence(timeout: 20))
+        stateControl("Plan not in office").tap()
+        let webview = app.webViews.firstMatch
+        let lower = webview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let upper = webview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        func anchor() -> (Date, CGFloat, CGFloat) {
+            let dates = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS 'Activate to'"))
+            XCTAssertEqual(dates.count, 64 * 7)
+            let top = app.webViews.buttons["Today"].frame.maxY + 72
+            var low = 0
+            var high = 63
+            while low < high {
+                let middle = (low + high) / 2
+                if dates.element(boundBy: middle * 7).frame.minY < top { low = middle + 1 }
+                else { high = middle }
+            }
+            let button = dates.element(boundBy: low * 7)
+            let date = formatter.date(from: String(button.label.prefix(while: { $0 != ":" })))!
+            return (date, button.frame.minY, dates.element(boundBy: (low + 1) * 7).frame.minY - button.frame.minY)
+        }
+        var previous = anchor()
+        for direction in Array(repeating: true, count: 6) + Array(repeating: false, count: 8) {
+            let start = direction ? lower : upper
+            let end = direction ? upper : lower
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 160), thenHoldForDuration: 0.4)
+            let exceptions = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS ': Plan to not be in office.'")).count
+            XCTAssertEqual(exceptions, 0)
+            let next = anchor()
+            let days = Calendar.current.dateComponents([.day], from: previous.0, to: next.0).day!
+            let distance = CGFloat(days) / 7 * previous.2 - (next.1 - previous.1)
+            let expected = abs(upper.screenPoint.y - lower.screenPoint.y)
+            XCTAssertEqual(direction ? distance : -distance, expected, accuracy: 30,
+                           "A finger-down drag must not be cut short by a calendar handoff")
+            previous = next
+        }
+    }
+
+    func testFreshTapsImmediatelyAfterDraggingStillApplyAndReset() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(dateButton(Date()).waitForExistence(timeout: 20))
+        stateControl("Plan not in office").tap()
+        let webview = app.webViews.firstMatch
+        let lower = webview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let upper = webview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        let middle = webview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        for velocity in [XCUIGestureVelocity(rawValue: 160), .fast] {
+            lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: velocity, thenHoldForDuration: 0)
+            middle.tap()
+            let plans = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS ': Plan to not be in office.'"))
+            XCTAssertEqual(plans.count, 1)
+            middle.tap()
+            XCTAssertEqual(plans.count, 0)
+        }
+    }
+
     func testPageZoomStaysFixedDuringPinchesDoubleTapsAndPolicyFocus() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

@@ -336,4 +336,39 @@ test.describe("touch-sized calendar", () => {
     }
     expect(await page.locator("#app").evaluate((app) => getComputedStyle(app).touchAction)).toBe("pan-x pan-y");
   });
+
+  test("defers a finger-down handoff, rejects its release click, and accepts an immediate new tap", async ({ page }) => {
+    await openCalendar(page, true);
+    await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
+    const scroll = page.locator("#calendar-scroll");
+    const before = await page.locator("#calendar-body tr").first().getAttribute("data-week");
+    await scroll.evaluate((calendar) => {
+      const button = calendar.querySelector<HTMLButtonElement>('[aria-current="date"]')!;
+      const point = { identifier: 1, clientX: 100, clientY: 300 };
+      const touch = new Event("touchstart", { bubbles: true });
+      Object.assign(touch, { touches: [point], changedTouches: [point] });
+      button.dispatchEvent(touch);
+      button.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch" }));
+      calendar.scrollTop = 52 * 66 + 7;
+      calendar.dispatchEvent(new Event("scroll"));
+    });
+    await page.waitForTimeout(100);
+    await expect(page.locator("#calendar-body tr").first()).toHaveAttribute("data-week", before!);
+    await scroll.evaluate((calendar) => {
+      const button = calendar.querySelector<HTMLButtonElement>('[aria-current="date"]')!;
+      const point = { identifier: 1, clientX: 100, clientY: 500 };
+      const touch = new Event("touchend", { bubbles: true });
+      Object.assign(touch, { touches: [], changedTouches: [point] });
+      button.dispatchEvent(touch);
+    });
+    await expect.poll(() => scroll.evaluate((calendar) => calendar.scrollTop)).toBe(24 * 66 + 7);
+    const date = page.locator("#calendar-body tr").nth(24).locator(".date-cell").nth(1);
+    await date.dispatchEvent("click", { detail: 1 });
+    await expect(page.locator(".date-cell.plan-not-in-office")).toHaveCount(0);
+    await date.tap();
+    await expect(date).toHaveClass(/plan-not-in-office/);
+    await date.tap();
+    await expect(page.locator(".date-cell.plan-not-in-office")).toHaveCount(0);
+    expect(await date.evaluate((button) => getComputedStyle(button).boxShadow)).toBe("none");
+  });
 });

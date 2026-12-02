@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { STATUS_LABELS, calendarStats, dateKey, defaultStatus, isStatus, requiredYears, statPresentation, statusForDate } from "./domain";
 import type { Policy, Status } from "./domain";
 import { CalendarStore, nativeBackend } from "./storage";
+import { installCalendarTouchIntent } from "./touch-intent";
 import {
   OVERSCAN_WEEKS, ROW_HEIGHT, anchoredScrollTop, centeredWindow, planShift, viewingYear, windowWeeks,
 } from "./viewport";
@@ -24,6 +25,8 @@ let restoringDefaults = false;
 let closeListenerInstalled = false;
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const monthName = new Intl.DateTimeFormat(undefined, { month: "short" });
+let touchIntent: ReturnType<typeof installCalendarTouchIntent> | undefined;
+let renderDeferred = false;
 
 app.innerHTML = `
   <main>
@@ -110,6 +113,11 @@ function saveDate(date: Date, status: Status, toggleToDefault = false): void {
   });
 }
 function renderCalendar(): void {
+  if (touchIntent?.isTouching()) {
+    renderDeferred = true;
+    return;
+  }
+  renderDeferred = false;
   const scroll = element("calendar-scroll");
   const scrollTop = scroll.scrollTop;
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.date : undefined;
@@ -161,6 +169,7 @@ function renderCalendar(): void {
     row.append(stat);
     fragment.append(row);
   });
+  touchIntent?.invalidate();
   body.replaceChildren(fragment);
   scroll.scrollTop = scrollTop;
   if (focused) {
@@ -194,7 +203,7 @@ function sameShift(left: ReturnType<typeof planShift>, right: ReturnType<typeof 
   return left?.window.start.getTime() === right?.window.start.getTime() && left?.window.count === right?.window.count;
 }
 async function extendCalendar(): Promise<void> {
-  if (!ready || loading || changingPolicy || loadFailed) return;
+  if (!ready || loading || changingPolicy || loadFailed || touchIntent?.isTouching()) return;
   const scroll = element("calendar-scroll");
   const shift = planShift(calendarWindow, scroll.scrollTop, scroll.clientHeight);
   if (!shift) return;
@@ -205,6 +214,7 @@ async function extendCalendar(): Promise<void> {
     const nextWeeks = windowWeeks(shift.window);
     await store.ensureYears(requiredYears(nextWeeks, store.policy));
     if (request !== generation) return;
+    if (touchIntent?.isTouching()) return;
     // Users can keep scrolling during disk reads. Re-plan rather than anchor to stale coordinates.
     const latest = planShift(calendarWindow, scroll.scrollTop, scroll.clientHeight);
     if (!sameShift(shift, latest)) return;
@@ -225,7 +235,7 @@ async function extendCalendar(): Promise<void> {
     if (request === generation) {
       loading = false;
       updateControls();
-      if (!loadFailed) void extendCalendar();
+      if (!loadFailed && !touchIntent?.isTouching()) void extendCalendar();
     }
   }
 }
@@ -347,6 +357,12 @@ async function initialize(): Promise<void> {
     await store.initialize();
     app.classList.toggle("ios", store.isIos);
     if (store.isIos) {
+      touchIntent ??= installCalendarTouchIntent(element("calendar-scroll"), () => {
+        requestAnimationFrame(() => {
+          if (renderDeferred) renderCalendar();
+          void extendCalendar();
+        });
+      });
       document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content =
         "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
     }
