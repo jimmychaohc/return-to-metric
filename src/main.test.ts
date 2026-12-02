@@ -39,7 +39,57 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function touch(element: Element, type: "touchstart" | "touchend") {
+  const point = { identifier: 1, clientX: 20, clientY: 20 };
+  const event = new Event(type, { bubbles: true });
+  Object.assign(event, { touches: type === "touchstart" ? [point] : [], changedTouches: [point] });
+  element.dispatchEvent(event);
+}
+
 describe("calendar interface", () => {
+  it("does not rebase if a history read finishes while a finger is down, and resumes on release", async () => {
+    await launch(false, true);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
+    const scroll = document.getElementById("calendar-scroll")!;
+    const first = document.querySelector("tbody tr")!;
+    let release!: () => void;
+    const initial = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementationOnce((_command, args) => new Promise((resolve) => {
+      release = () => resolve(args.years.map((year: number) => ({ year, months: [] })));
+    }));
+    scroll.scrollTop = 62 * ROW_HEIGHT + 7;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const button = document.querySelector(".date-cell")!;
+    touch(button, "touchstart");
+    release();
+    await vi.waitFor(() => expect(scroll.getAttribute("aria-busy")).toBe("false"));
+    expect(document.querySelector("tbody tr")).toBe(first);
+    expect(scroll.scrollTop).toBe(62 * ROW_HEIGHT + 7);
+    mocks.invoke.mockImplementation(initial);
+    touch(button, "touchend");
+    await vi.waitFor(() => expect(scroll.scrollTop).toBe(24 * ROW_HEIGHT + 7));
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(0);
+  });
+  it("defers an acknowledged-save redraw until release so the touch target stays connected", async () => {
+    await launch(false, true);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    let release!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const button = document.querySelector<HTMLButtonElement>(".date-cell")!;
+    const key = button.dataset.date!;
+    button.click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    touch(button, "touchstart");
+    release();
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    expect(button.isConnected).toBe(true);
+    expect(button.classList.contains("plan-not-in-office")).toBe(false);
+    touch(button, "touchend");
+    await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
+    expect(button.isConnected).toBe(false);
+  });
   it.each([false, true])("limits page zoom only on iOS (iOS: %s)", async (isIos) => {
     await launch(false, isIos);
     const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content;
