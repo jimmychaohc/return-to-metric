@@ -10,8 +10,9 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onCloseRequested: mocks.close }),
 }));
 
-async function launch(failBootstrap = false) {
+async function launch(failBootstrap = false, isIos = false) {
   vi.resetModules();
+  document.head.innerHTML = '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">';
   document.body.innerHTML = '<div id="app"></div>';
   Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
   mocks.close.mockReset().mockResolvedValue(() => undefined);
@@ -24,7 +25,7 @@ async function launch(failBootstrap = false) {
   mocks.invoke.mockImplementation(async (command: string, args?: { years: number[] }) => {
     if (command === "bootstrap") {
       if (failBootstrap) throw new Error("Invalid settings.json; file not changed");
-      return { directory: "/test/attendance-data", policy: { ...DEFAULT_POLICY } };
+      return { directory: "/test/attendance-data", policy: { ...DEFAULT_POLICY }, isIos };
     }
     if (command === "load_years") return args!.years.map((year) => ({ year, months: [] }));
     return undefined;
@@ -39,6 +40,13 @@ afterEach(() => {
 });
 
 describe("calendar interface", () => {
+  it.each([false, true])("limits page zoom only on iOS (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
+    const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content;
+    expect(viewport.includes("user-scalable=no")).toBe(isIos);
+    expect(viewport.includes("maximum-scale=1")).toBe(isIos);
+    expect(viewport.includes("minimum-scale=1")).toBe(isIos);
+  });
   it("renders complete weeks, sticky weekday headings, month labels, and target warnings", async () => {
     await launch();
     expect([...document.querySelectorAll("thead th")].slice(1, 8).map((th) => th.getAttribute("aria-label"))).toEqual([
@@ -146,8 +154,8 @@ describe("calendar interface", () => {
     button.click();
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
-  it("captures the selected state at click time while the selector changes during a pending save", async () => {
-    await launch();
+  it.each([false, true])("captures the selected state at click time while the selector changes during a pending save (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
     let release!: () => void;
     mocks.invoke.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
     const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
@@ -158,6 +166,47 @@ describe("calendar interface", () => {
     await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("in-office")).toBe(true));
     expect(document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.checked).toBe(true);
   });
+  it("toggles rapid iOS activations but keeps Restore mode explicitly idempotent", async () => {
+    await launch(false, true);
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    const keys = [...document.querySelectorAll<HTMLButtonElement>(".date-cell")].slice(0, 2).map((button) => button.dataset.date!);
+    for (const [index, key] of keys.entries()) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+      button.click();
+      button.click();
+      await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+      const state = index === 0 ? "not-in-office" : "in-office";
+      expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains(state)).toBe(true);
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day").slice(-2).map(([, args]) => args.status))
+        .toEqual(["plan-not-in-office", state]);
+      document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+      await vi.waitFor(() => expect(document.querySelector(`[data-date="${key}"]`)!.classList.contains("plan-not-in-office")).toBe(true));
+    }
+    document.getElementById("restore-defaults")!.click();
+    for (const key of keys) {
+      const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+      button.click();
+      button.click();
+    }
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(8);
+    expect(document.getElementById("restore-defaults")!.getAttribute("aria-pressed")).toBe("true");
+  });
+  it("does not reset iOS dates while a touch is held", async () => {
+    await launch(false, true);
+    document.querySelector<HTMLInputElement>('input[value="plan-not-in-office"]')!.click();
+    const key = document.querySelector<HTMLButtonElement>(".date-cell")!.dataset.date!;
+    document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!.click();
+    await vi.waitFor(() => expect(document.getElementById("save-state")!.textContent).toBe("All changes saved"));
+    const button = document.querySelector<HTMLButtonElement>(`[data-date="${key}"]`)!;
+    const touch = new Event("pointerdown", { bubbles: true });
+    Object.assign(touch, { pointerType: "touch", isPrimary: true, pointerId: 1, clientX: 20, clientY: 20 });
+    button.dispatchEvent(touch);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(button.classList.contains("plan-not-in-office")).toBe(true);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_day")).toHaveLength(1);
+    button.dispatchEvent(new Event("pointercancel", { bubbles: true }));
+  });
   it("recalculates on policy changes and leaves equal-target cells uncolored", async () => {
     await launch();
     const target = document.getElementById("target") as HTMLInputElement;
@@ -166,8 +215,8 @@ describe("calendar interface", () => {
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("save_policy", { policy: { ...DEFAULT_POLICY, expectedDays: 0 } }));
     await vi.waitFor(() => expect(document.querySelectorAll(".weekly-stat.below-target")).toHaveLength(0));
   });
-  it("updates the heading on scroll, keeps a bounded window, and returns to Today", async () => {
-    await launch();
+  it.each([false, true])("updates the heading on scroll, keeps a bounded window, and returns to Today (iOS: %s)", async (isIos) => {
+    await launch(false, isIos);
     const scroll = document.getElementById("calendar-scroll")!;
     for (let step = 0; step < 4; step++) {
       scroll.scrollTop = 52 * ROW_HEIGHT + 9;

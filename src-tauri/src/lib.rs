@@ -69,6 +69,19 @@ pub fn run() {
             #[cfg(not(target_os = "ios"))]
             let directory = storage::application_directory().map_err(std::io::Error::other)?;
             app.manage(AppStorage(Mutex::new(Storage::new(directory))));
+            #[cfg(target_os = "ios")]
+            app.get_webview_window("main")
+                .ok_or("The calendar webview is unavailable")?
+                .with_webview(|webview| unsafe {
+                    use objc2::{msg_send, runtime::AnyObject};
+                    // Tauri supplies a live WKWebView on the main thread.
+                    let view = &*webview.inner().cast::<AnyObject>();
+                    let scroll: &AnyObject = msg_send![view, scrollView];
+                    let pinch: Option<&AnyObject> = msg_send![scroll, pinchGestureRecognizer];
+                    if let Some(pinch) = pinch {
+                        let _: () = msg_send![pinch, setEnabled: false];
+                    }
+                })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

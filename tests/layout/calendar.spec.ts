@@ -90,21 +90,23 @@ test("fits the window at native supported sizes with sticky header, visible foot
   }
 });
 
-test("scrolls smoothly in both directions with bounded rows and exact fractional anchoring", async ({ page }) => {
-  await openCalendar(page);
-  for (let step = 0; step < 8; step++) {
-    const week = await waitForAnchor(page, 52);
-    await expect(page.locator("#calendar-body tr")).toHaveCount(64);
-    await expect(page.locator("#year-title")).toHaveText(week.slice(0, 4));
-  }
-  for (let step = 0; step < 8; step++) await waitForAnchor(page, 2);
-  await page.locator("#today").click();
-  await expect(page.locator('[aria-current="date"]')).toBeVisible();
-  await page.locator("#calendar-scroll").focus();
-  const before = await page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop);
-  await page.keyboard.press("PageDown");
-  await expect.poll(() => page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop)).toBeGreaterThan(before);
-});
+for (const isIos of [false, true]) {
+  test(`preserves bounded rows and fractional anchoring in both directions (${isIos ? "iOS" : "desktop"})`, async ({ page }) => {
+    await openCalendar(page, isIos);
+    for (let step = 0; step < 8; step++) {
+      const week = await waitForAnchor(page, 52);
+      await expect(page.locator("#calendar-body tr")).toHaveCount(64);
+      await expect(page.locator("#year-title")).toHaveText(week.slice(0, 4));
+    }
+    for (let step = 0; step < 8; step++) await waitForAnchor(page, 2);
+    await page.locator("#today").click();
+    await expect(page.locator('[aria-current="date"]')).toBeVisible();
+    await page.locator("#calendar-scroll").focus();
+    const before = await page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop);
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => page.locator("#calendar-scroll").evaluate((scroll) => scroll.scrollTop)).toBeGreaterThan(before);
+  });
+}
 
 test("uses the Sunday year across New Year and preserves edited dates after offloading their rows", async ({ page }) => {
   await openCalendar(page);
@@ -264,17 +266,27 @@ test.describe("touch-sized calendar", () => {
     await page.screenshot({ path: testInfo.outputPath("iOS-size-WebKit.png") });
   });
 
-  test("uses taps to apply absences and restore date defaults, including when reselecting an already checked state", async ({ page }) => {
+  test("tap applies and tap again resets weekdays and weekends, while Restore remains explicit", async ({ page }) => {
     await openCalendar(page, true);
     const cells = page.locator("#calendar-body tr").nth(24).locator(".date-cell");
     await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
-    await cells.nth(0).tap();
+    for (const [index, state] of [[0, "not-in-office"], [1, "in-office"]] as const) {
+      await cells.nth(index).tap();
+      await expect(cells.nth(index)).toHaveClass(/plan-not-in-office/);
+      await expect(cells.nth(index)).toHaveAccessibleName(/Activate to restore default/);
+      await page.waitForTimeout(700);
+      await cells.nth(index).tap();
+      await expect(cells.nth(index)).toHaveClass(new RegExp(`(?:^|\\s)${state}(?:\\s|$)`));
+      await cells.nth(index).tap();
+      await expect(cells.nth(index)).toHaveClass(/plan-not-in-office/);
+    }
+    await page.getByRole("radio", { name: "Not in office", exact: true }).tap();
     await cells.nth(1).tap();
-    await expect(cells.nth(0)).toHaveClass(/plan-not-in-office/);
-    await expect(cells.nth(1)).toHaveClass(/plan-not-in-office/);
+    await expect(cells.nth(1)).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
     await page.getByRole("button", { name: "Restore defaults", exact: true }).tap();
     await expect(page.locator("#restore-defaults")).toHaveAttribute("aria-pressed", "true");
     await cells.nth(0).tap();
+    await cells.nth(1).tap();
     await cells.nth(1).tap();
     await expect(cells.nth(0)).toHaveClass(/(?:^|\s)not-in-office(?:\s|$)/);
     await expect(cells.nth(1)).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
@@ -286,7 +298,7 @@ test.describe("touch-sized calendar", () => {
     await expect(page.locator("#calendar-body tr")).toHaveCount(64);
   });
 
-  test("long press resets once, consumes the release click, and movement or scrolling cancels a hold", async ({ page }) => {
+  test("holding has no reset action and keyboard activation uses the same iOS toggle", async ({ page }) => {
     await openCalendar(page, true);
     const date = page.locator("#calendar-body tr").nth(24).locator(".date-cell").nth(1);
     await page.getByRole("radio", { name: "Plan not in office", exact: true }).tap();
@@ -294,18 +306,34 @@ test.describe("touch-sized calendar", () => {
     await expect(date).toHaveClass(/plan-not-in-office/);
     const touch = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 50, clientY: 50 };
     await date.dispatchEvent("pointerdown", touch);
-    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
-    await date.dispatchEvent("pointerup", touch);
-    await date.dispatchEvent("click", { detail: 1 });
-    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
-    await date.tap();
+    await page.waitForTimeout(750);
     await expect(date).toHaveClass(/plan-not-in-office/);
-    for (const cancellation of ["pointermove", "pointercancel", "pointerout", "scroll"]) {
-      await date.dispatchEvent("pointerdown", touch);
-      if (cancellation === "scroll") await page.locator("#calendar-scroll").dispatchEvent("scroll");
-      else await date.dispatchEvent(cancellation, { ...touch, clientX: 65 });
-      await page.waitForTimeout(600);
-      await expect(date).toHaveClass(/plan-not-in-office/);
+    await date.dispatchEvent("pointercancel", touch);
+    await date.focus();
+    await page.keyboard.press("Enter");
+    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+    await date.focus();
+    await page.keyboard.press("Space");
+    await expect(date).toHaveClass(/plan-not-in-office/);
+    await page.getByRole("radio", { name: "In office", exact: true }).tap();
+    await date.tap();
+    await date.tap();
+    await expect(date).toHaveClass(/(?:^|\s)in-office(?:\s|$)/);
+  });
+
+  test("keeps iOS page scale at one on double taps and policy input focus", async ({ page }) => {
+    await openCalendar(page, true);
+    const scale = () => page.evaluate(() => window.visualViewport!.scale);
+    expect(await scale()).toBe(1);
+    await page.locator("#year-title").dblclick();
+    expect(await scale()).toBe(1);
+    await page.locator("#policy-toggle").tap();
+    for (const id of ["window", "dropped", "target"]) {
+      const input = page.locator(`#${id}`);
+      expect(await input.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
+      await input.tap();
+      expect(await scale()).toBe(1);
     }
+    expect(await page.locator("#app").evaluate((app) => getComputedStyle(app).touchAction)).toBe("pan-x pan-y");
   });
 });

@@ -167,6 +167,8 @@ td.weekly-stat.below-target { background: #f0ddda; color: #874c47; }
   .policy-panel.policy-expanded form { width: calc(70% - 8px); }
 }
 .ios .calendar-toolbar { flex-wrap: nowrap; gap: 5px; margin-bottom: 6px; }
+.ios { touch-action: pan-x pan-y; }
+.ios .input-wrap input { font-size: 16px; }
 .ios .year-nav { gap: 3px; flex-shrink: 0; }
 .ios .year-nav h2 { font-size: 18px; margin: 0; }
 .ios .year-nav .today-button { margin-left: 0; padding: 0 5px; min-height: 44px; font-size: 10px; }
